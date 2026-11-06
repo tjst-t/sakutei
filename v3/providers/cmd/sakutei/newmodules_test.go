@@ -29,6 +29,7 @@ import (
 	"testing"
 
 	"github.com/tjst-t/sakutei/v3/cli"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 )
 
 func TestLedgerSecretGenerateProbe(t *testing.T) {
@@ -99,6 +100,8 @@ secret_backends:
 		t.Fatal("plan が secret を作った")
 	}
 	// secret を作る。ポートが閉じている間、下流は待つ。台帳に無い tape-0002 はずれのまま。
+	// provider のバージョンは受け入れてあるものとする（コアの不変条件 23）。
+	testrecord.AcceptVersions(t, filepath.Join(dir, "intent"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "record"), Options()...)
 	code, out := run("reconcile")
 	b, err := os.ReadFile(filepath.Join(secrets, "db", "app-password"))
 	if err != nil || len(strings.TrimSpace(string(b))) != 40 {
