@@ -118,6 +118,7 @@ v2 は 303 件のユースケースのほとんどを満たした。ただし同
   だから、cron で 5 分ごとに one-shot 実行を回すのと、間隔 5 分の daemon は同じ結果になる（E-O3・N-O4）。
 - **daemon が足すのは 3 つだけ。**
   1. 承認の待ち受け：Record の承認の置き場に書き込みがあったら起きる。承認は CLI か外の承認ツールが Record に書く。daemon は承認を受け取る HTTP を持たない。
+     見るのは承認・一時的な Policy・request の置き場（`approvals/`・`temp-policies/`・`commands/`）。cycle 自身もそこを書く（依頼を出す・監査に残した印を付ける・済んだものを消す）ので、cycle の間はそこを見ず、cycle の終わりに cycle の前と比べる。変わったファイルが全部 cycle 自身の書いた・消したとおりなら起きない。cycle の途中に人が書いたものが 1 つでもあれば起きる。見分けられないときは起きる側に倒す（取りこぼすより、余分に 1 cycle 回すほうがよい）。名前が「.」で始まる書きかけの一時ファイルは見ない。
   2. read-only HTTP API：`/status`・`/plan`・`/events`・`/graph`・`/health`。
   3. wake：`sakutei wake`・SIGHUP・intent のディレクトリの変更で、待ちを切り上げて次の cycle を始める。
 - **one-shot 実行は `critical` の step を進めない。** Procedure の中の危険な step（書き込み中に止まると壊れる step）は、止まったときに見張る者がいる daemon だけが進める。one-shot 実行はその step の手前で止め、Event `ProcedureNeedsDaemon` を出す（検討文書 §6-14 の決定）。

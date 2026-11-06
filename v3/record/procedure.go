@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -281,7 +282,10 @@ func (r *Record) WriteRequest(req ApprovalRequest, fresh bool) error {
 		}
 		for _, f := range files {
 			if strings.HasPrefix(f.Name(), "by-") {
-				if err := os.Remove(filepath.Join(d, f.Name())); err != nil {
+				p := filepath.Join(d, f.Name())
+				err := os.Remove(p)
+				r.noteOwn(p, nil)
+				if err != nil {
 					return err
 				}
 			}
@@ -290,7 +294,7 @@ func (r *Record) WriteRequest(req ApprovalRequest, fresh bool) error {
 	if err := os.MkdirAll(d, 0o755); err != nil {
 		return err
 	}
-	return writeJSON(filepath.Join(d, "request.json"), req)
+	return r.writeOwnJSON(filepath.Join(d, "request.json"), req)
 }
 
 // WriteDecision は承認者 1 人の判断を書く（CLI・承認ツール）。
@@ -434,7 +438,9 @@ func WriteTempPolicy(dir string, t TempPolicy) error {
 // RemoveTempPolicy は期限が切れた・終えた一時的な Policy を消す（cycle だけ）。
 func (r *Record) RemoveTempPolicy(name string) error {
 	for _, p := range []string{tempPath(r.dir, name), tempPath(r.dir, name) + ".end"} {
-		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+		err := os.Remove(p)
+		r.noteOwn(p, nil)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 	}
@@ -444,7 +450,7 @@ func (r *Record) RemoveTempPolicy(name string) error {
 // MarkTempPolicyAudited は始まりを監査に残した印を付ける（cycle だけ）。
 func (r *Record) MarkTempPolicyAudited(t TempPolicy) error {
 	t.Audited, t.Ended = true, nil
-	return writeJSON(tempPath(r.dir, t.Name), t)
+	return r.writeOwnJSON(tempPath(r.dir, t.Name), t)
 }
 
 // Command は CLI から cycle への頼み（commands/<名前>.json）：Procedure を起こす（start）・
@@ -515,7 +521,9 @@ func ReadCommands(dir string) ([]Command, error) {
 
 // RemoveCommand は片づけた頼みを消す。
 func (r *Record) RemoveCommand(file string) error {
-	err := os.Remove(filepath.Join(r.dir, commandDir, filepath.Base(file)))
+	p := filepath.Join(r.dir, commandDir, filepath.Base(file))
+	err := os.Remove(p)
+	r.noteOwn(p, nil)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
@@ -525,6 +533,67 @@ func (r *Record) RemoveCommand(file string) error {
 // Requests は CLI・承認ツールが書く置き場（daemon は書き込みがあれば wake する、§2.2）。
 func Requests(dir string) []string {
 	return []string{filepath.Join(dir, approvalDir), filepath.Join(dir, tempDir), filepath.Join(dir, commandDir)}
+}
+
+// FileStamp はファイルの大きさと更新時刻。
+type FileStamp struct {
+	Size    int64
+	ModTime int64 // UnixNano
+}
+
+func stampOf(info fs.FileInfo) FileStamp {
+	return FileStamp{Size: info.Size(), ModTime: info.ModTime().UnixNano()}
+}
+
+// RequestFiles は依頼の置き場（Requests）のファイル（パス → 大きさと更新時刻）。
+// 書きかけの一時ファイル（名前が「.」で始まる）とディレクトリは数えない（読む側も見ない）。
+func RequestFiles(dir string) map[string]FileStamp {
+	out := map[string]FileStamp{}
+	for _, root := range Requests(dir) {
+		_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || strings.HasPrefix(d.Name(), ".") {
+				return nil
+			}
+			if info, err := d.Info(); err == nil {
+				out[p] = stampOf(info)
+			}
+			return nil
+		})
+	}
+	return out
+}
+
+// TakeOwnWrites は、前に呼んでからこの Record（cycle）が依頼の置き場に書いた・消した
+// ファイルを返して忘れる（パス → 書いたときの大きさと更新時刻。nil は消した）。daemon が
+// cycle 自身の書き込みで起きないために使う（§2.2）。
+func (r *Record) TakeOwnWrites() map[string]*FileStamp {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	own := r.own
+	r.own = nil
+	return own
+}
+
+func (r *Record) noteOwn(path string, st *FileStamp) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.own == nil {
+		r.own = map[string]*FileStamp{}
+	}
+	r.own[path] = st
+}
+
+// writeOwnJSON は writeJSON と同じく書き、cycle 自身の書き込みとして覚える。
+func (r *Record) writeOwnJSON(path string, v any) error {
+	data, err := json.MarshalIndent(v, "", "  ")
+	if err != nil {
+		return err
+	}
+	st, err := writeFileStamp(path, append(data, '\n'))
+	if err == nil {
+		r.noteOwn(path, &st)
+	}
+	return err
 }
 
 func readJSON(path string, v any) error {

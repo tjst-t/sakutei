@@ -396,7 +396,8 @@ func TestWake(t *testing.T) {
 		t.Fatalf("wake exit=%d %s", code, errOut.String())
 	}
 	next("sakutei wake")
-	write(t, filepath.Join(intentDir, "b.yaml"), "resources: []\n")
+	// 1 度に置く（書きかけの空のファイルを見張りが見ると、書き終えたときにもう 1 度起きる）。
+	writeAtomic(t, filepath.Join(intentDir, "b.yaml"), "resources: []\n")
 	next("intent の変更")
 	hup <- struct{}{}
 	next("SIGHUP")
@@ -407,6 +408,175 @@ func TestWake(t *testing.T) {
 	}
 	cancel()
 	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+}
+
+// writeAtomic は別の場所に書いてから rename で置く。
+func writeAtomic(t *testing.T, path, body string) {
+	t.Helper()
+	tmp := filepath.Join(t.TempDir(), filepath.Base(path))
+	write(t, tmp, body)
+	if err := os.Rename(tmp, path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// 依頼の置き場の wake（§2.2、#244）：cycle 自身の書き込み（freeze を監査に残した印・
+// unfreeze で消す）では起きない。cycle の途中に人が書いた承認・request では、次の cycle が起きる。
+func TestWakeOnRequests(t *testing.T) {
+	defer func(d time.Duration) { daemon.PollInterval = d }(daemon.PollInterval)
+	daemon.PollInterval = 10 * time.Millisecond
+	root := t.TempDir()
+	rec, err := record.Open(filepath.Join(root, "record"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	var during func() // 次の cycle の途中（cycle が依頼を読んだあと）に人がすること
+	defer daemon.SetBeforeEnd(func() {
+		mu.Lock()
+		f := during
+		during = nil
+		mu.Unlock()
+		if f != nil {
+			f()
+		}
+	})()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	waiting, proceed, woke := make(chan struct{}), make(chan struct{}), make(chan bool)
+	// 待ちに入ったら知らせ、テストの番を待ってから、wake か一定の時間かを待つ。
+	wait := func(ctx context.Context, _ time.Duration, wake <-chan struct{}) bool {
+		select {
+		case waiting <- struct{}{}:
+		case <-ctx.Done():
+			return false
+		}
+		select {
+		case <-proceed:
+		case <-ctx.Done():
+			return false
+		}
+		got := false
+		select {
+		case <-wake:
+			got = true
+		case <-time.After(500 * time.Millisecond):
+		case <-ctx.Done():
+			return false
+		}
+		select {
+		case woke <- got:
+		case <-ctx.Done():
+			return false
+		}
+		return true
+	}
+	done := make(chan error, 1)
+	go func() {
+		done <- daemon.Run(ctx, daemon.Options{
+			Load: func(context.Context) (*load.Loaded, error) {
+				return &load.Loaded{Cycle: core.CycleSettings{Interval: time.Hour}}, nil
+			},
+			Record: rec, Clock: &clock{t: base}, Wait: wait,
+			OnCycle: func(c daemon.Cycle) {
+				if c.Err != nil || (c.Result != nil && len(c.Result.Errors) > 0) {
+					t.Errorf("cycle %d: %v %v", c.N, c.Err, c.Result)
+				}
+			},
+		})
+	}()
+	var stopped error
+	var once sync.Once
+	stop := func() error {
+		once.Do(func() { cancel(); stopped = <-done })
+		return stopped
+	}
+	defer stop() // 途中で落ちても Record の片づけの前に止める
+	// step は待ちの間に act をして、次の cycle の前に起きたかを返す。
+	step := func(act func()) bool {
+		t.Helper()
+		select {
+		case <-waiting:
+		case <-time.After(5 * time.Second):
+			t.Fatal("cycle が終わらない")
+		}
+		if act != nil {
+			act()
+		}
+		proceed <- struct{}{}
+		return <-woke
+	}
+	cliRun := func(args ...string) {
+		t.Helper()
+		var out, errOut bytes.Buffer
+		if code := cli.Run(context.Background(), append(args, "--record", rec.Dir(), "--as", "alice"), &out, &errOut,
+			cli.WithClock(&clock{t: base})); code != cli.ExitOK {
+			t.Fatalf("%s exit=%d %s", args[0], code, errOut.String())
+		}
+	}
+	tempPolicies := func() []string {
+		ents, _ := os.ReadDir(filepath.Join(rec.Dir(), "temp-policies"))
+		var names []string
+		for _, e := range ents {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+
+	if !step(func() { cliRun("freeze", "--name", "f1", "--reason", "作業", "--until", "4h") }) {
+		t.Fatal("freeze で起きない")
+	}
+	if step(nil) {
+		t.Fatal("freeze のあとの cycle が監査に残した印を書いて、もう 1 度起きた")
+	}
+	if !step(func() { cliRun("unfreeze", "f1", "--reason", "済んだ") }) {
+		t.Fatal("unfreeze で起きない")
+	}
+	if step(nil) {
+		t.Fatal("unfreeze のあとの cycle が一時的な Policy を消して、もう 1 度起きた")
+	}
+	if got := tempPolicies(); len(got) != 0 {
+		t.Fatalf("一時的な Policy が残っている: %v", got)
+	}
+
+	// cycle の途中に人が書いたものは取りこぼさない。cycle 自身も同じ置き場を書く（freeze の印）。
+	for _, c := range []struct {
+		name, freeze string
+		act          func()
+	}{
+		{"承認", "f-a", func() {
+			if err := os.MkdirAll(filepath.Join(rec.Dir(), "approvals", "chg-x"), 0o755); err != nil {
+				t.Error(err)
+			}
+			if err := record.WriteDecision(rec.Dir(), "chg-x", record.Decision{By: "bob", Decision: "approve", At: base}); err != nil {
+				t.Error(err)
+			}
+		}},
+		{"request", "f-r", func() {
+			if _, err := record.WriteCommand(rec.Dir(), record.Command{Kind: "cancel", RunID: "run-x", By: "bob", At: base}); err != nil {
+				t.Error(err)
+			}
+		}},
+	} {
+		if !step(func() {
+			cliRun("freeze", "--name", c.freeze, "--reason", "作業", "--until", "4h")
+			mu.Lock()
+			during = c.act
+			mu.Unlock()
+		}) {
+			t.Fatalf("%s: freeze で起きない", c.name)
+		}
+		if !step(nil) {
+			t.Fatalf("cycle の途中に書いた%sで起きない", c.name)
+		}
+		if step(nil) {
+			t.Fatalf("%s を片づけたあとにもう 1 度起きた", c.name)
+		}
+	}
+	if err := stop(); err != nil {
 		t.Fatal(err)
 	}
 }

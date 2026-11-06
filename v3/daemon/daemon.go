@@ -26,8 +26,9 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io/fs"
+	"maps"
 	"path/filepath"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
@@ -39,6 +40,10 @@ import (
 
 // PollInterval は wake のファイルと intent のディレクトリの変化を見る間隔。
 var PollInterval = time.Second
+
+// beforeEnd は cycle を回したあと、cycle の終わりの確かめの前に呼ぶ（テストで cycle の途中の
+// 書き込みを作る）。
+var beforeEnd func()
 
 // Options は daemon の入力。
 type Options struct {
@@ -78,11 +83,14 @@ func Run(ctx context.Context, opt Options) error {
 		wait = Sleep
 	}
 	wake := make(chan struct{}, 1)
+	// 今の wake のファイル・intent・依頼の置き場を、最初の cycle の前に覚える（それより
+	// あとの書き込みだけで起きる）。
+	w := newWatcher(opt, wake)
 	wctx, stop := context.WithCancel(ctx)
 	watched := make(chan struct{})
 	go func() {
 		defer close(watched)
-		watch(wctx, opt, wake)
+		w.run(wctx)
 	}()
 	// 見張りは daemon と一緒に終える。
 	defer func() {
@@ -93,6 +101,7 @@ func Run(ctx context.Context, opt Options) error {
 	interval := core.DefaultInterval
 	for n := 1; ; n++ {
 		c := Cycle{N: n, At: clock.Now()}
+		w.begin()
 		loaded, err := opt.Load(ctx)
 		if err != nil {
 			// 読めない cycle は何もしない。health にだけ残す（E-K11）。前の cycle の間隔を使う。
@@ -111,6 +120,10 @@ func Run(ctx context.Context, opt Options) error {
 				c.Result = &r
 			}
 		}
+		if beforeEnd != nil {
+			beforeEnd()
+		}
+		w.end()
 		c.Interval = interval
 		if opt.OnCycle != nil {
 			opt.OnCycle(c)
@@ -135,52 +148,122 @@ func Sleep(ctx context.Context, interval time.Duration, wake <-chan struct{}) bo
 	}
 }
 
-// watch は外からの wake・wake のファイル・intent のディレクトリの変化を wake に
-// まとめる。wake は 1 つに畳む（何度起こしても次の cycle は 1 回）。
-func watch(ctx context.Context, opt Options, wake chan<- struct{}) {
-	poke := func() {
-		select {
-		case wake <- struct{}{}:
-		default:
+// watcher は外からの wake・wake のファイル・intent のディレクトリ・依頼の置き場の変化を
+// wake にまとめる。wake は 1 つに畳む（何度起こしても次の cycle は 1 回）。
+//
+// 依頼の置き場（承認・一時的な Policy・request、§2.2 の承認の待ち受け、E-L2・E-J4）は
+// cycle も書く（依頼を出す・監査に残した印・期限切れや終えたものを消す・片づけた request を
+// 消す）。cycle の間はそこを見ず、cycle の終わりに前に覚えたものと比べる。変わったファイルが
+// 全部 cycle 自身の書いた・消したとおりなら起きない。ほかに 1 つでも変わったもの（cycle の
+// 途中に人が書いたもの）があれば起きる。見分けられないときは起きる側に倒す。
+type watcher struct {
+	opt  Options
+	wake chan<- struct{}
+	mark string // wake のファイル（見張りだけが触る）
+	sum  string // intent のディレクトリ（見張りだけが触る）
+
+	mu   sync.Mutex
+	busy bool                        // cycle の途中
+	reqs map[string]record.FileStamp // 依頼の置き場の、最後に覚えたファイル
+}
+
+func newWatcher(opt Options, wake chan<- struct{}) *watcher {
+	dir := opt.Record.Dir()
+	return &watcher{opt: opt, wake: wake, mark: record.WakeMark(dir), sum: fingerprint(opt.IntentDir),
+		reqs: record.RequestFiles(dir)}
+}
+
+func (w *watcher) poke() {
+	select {
+	case w.wake <- struct{}{}:
+	default:
+	}
+}
+
+// begin は cycle の始まり。前の cycle の書き込みの記録を捨てる。
+func (w *watcher) begin() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.busy = true
+	w.opt.Record.TakeOwnWrites()
+}
+
+// end は cycle の終わり。cycle 自身の書き込みのほかに依頼の置き場が変わっていれば起きる。
+func (w *watcher) end() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.busy = false
+	cur := record.RequestFiles(w.opt.Record.Dir())
+	if !ownChanges(w.reqs, cur, w.opt.Record.TakeOwnWrites()) {
+		w.poke()
+	}
+	w.reqs = cur
+}
+
+// ownChanges は before から after への変化が全部 own（cycle が書いた・消したファイル）の
+// とおりか。
+func ownChanges(before, after map[string]record.FileStamp, own map[string]*record.FileStamp) bool {
+	same := func(p string) bool {
+		a, aok := after[p]
+		if b, bok := before[p]; aok == bok && a == b {
+			return true
+		}
+		o, ok := own[p]
+		if !ok {
+			return false
+		}
+		if o == nil {
+			return !aok
+		}
+		return aok && a == *o
+	}
+	for p := range before {
+		if !same(p) {
+			return false
 		}
 	}
-	mark := record.WakeMark(opt.Record.Dir())
-	sum := fingerprint(opt.IntentDir)
-	// 承認・一時的な Policy・request の置き場に書き込みがあれば起きる（§2.2 の承認の
-	// 待ち受け、E-L2・E-J4）。
-	reqs := record.Requests(opt.Record.Dir())
-	rsum := fingerprints(reqs)
+	for p := range after {
+		if !same(p) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkRequests は cycle の外で依頼の置き場を見て、変わっていれば起きる。
+func (w *watcher) checkRequests() {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.busy {
+		return
+	}
+	if cur := record.RequestFiles(w.opt.Record.Dir()); !maps.Equal(cur, w.reqs) {
+		w.reqs = cur
+		w.poke()
+	}
+}
+
+func (w *watcher) run(ctx context.Context) {
 	t := time.NewTicker(PollInterval)
 	defer t.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-opt.Wake:
-			poke()
+		case <-w.opt.Wake:
+			w.poke()
 		case <-t.C:
-			if m := record.WakeMark(opt.Record.Dir()); m != mark {
-				mark = m
-				poke()
+			if m := record.WakeMark(w.opt.Record.Dir()); m != w.mark {
+				w.mark = m
+				w.poke()
 			}
-			if s := fingerprint(opt.IntentDir); s != sum {
-				sum = s
-				poke()
+			if s := fingerprint(w.opt.IntentDir); s != w.sum {
+				w.sum = s
+				w.poke()
 			}
-			if s := fingerprints(reqs); s != rsum {
-				rsum = s
-				poke()
-			}
+			w.checkRequests()
 		}
 	}
-}
-
-func fingerprints(dirs []string) string {
-	var b strings.Builder
-	for _, d := range dirs {
-		b.WriteString(fingerprint(d))
-	}
-	return b.String()
 }
 
 // fingerprint は dir の下のファイルの名前・大きさ・更新時刻のハッシュ。

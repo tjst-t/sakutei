@@ -27,6 +27,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -43,6 +44,9 @@ const (
 // Record は Record のディレクトリ。
 type Record struct {
 	dir string
+
+	mu  sync.Mutex
+	own map[string]*FileStamp // 依頼の置き場にこの Record が書いた・消したファイル（nil は消した）
 }
 
 // Open は dir を Record として開く。無ければ作って format を置く。知らない format の
@@ -222,28 +226,40 @@ func WriteAtomic(path string, data []byte) error { return writeFile(path, data) 
 // writeFile は一時ファイルに書いて rename する（途中で止まっても半端なファイルを
 // 残さない）。
 func writeFile(path string, data []byte) error {
+	_, err := writeFileStamp(path, data)
+	return err
+}
+
+// writeFileStamp は writeFile と同じく書き、書いたファイルの大きさと更新時刻を返す
+// （rename の前に一時ファイルで測る。rename のあとに人が書いたものを取り込まない）。
+func writeFileStamp(path string, data []byte) (FileStamp, error) {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
-		return err
+		return FileStamp{}, err
 	}
 	name := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(name)
-		return err
+		return FileStamp{}, err
 	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		os.Remove(name)
-		return err
+		return FileStamp{}, err
 	}
 	if err := tmp.Close(); err != nil {
 		os.Remove(name)
-		return err
+		return FileStamp{}, err
 	}
 	if err := os.Chmod(name, 0o644); err != nil {
 		os.Remove(name)
-		return err
+		return FileStamp{}, err
 	}
-	return os.Rename(name, path)
+	info, err := os.Stat(name)
+	if err != nil {
+		os.Remove(name)
+		return FileStamp{}, err
+	}
+	return stampOf(info), os.Rename(name, path)
 }
