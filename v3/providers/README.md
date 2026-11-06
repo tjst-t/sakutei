@@ -173,6 +173,7 @@ resources:
   - nft が書き直す形で書くと、読み直したときに宣言どおりにならない。two-phase Apply なら確定しない。
   - 引用符の外の空白は 1 つにする。違えば、正規形を示して読み込み時にエラーにする（reject）。
 - live の base chain（`type`・`hook`・`priority`・`policy` の 4 つを書いた宣言）には `apply.transaction` を書く。書かなければ読み込み時にエラーにする。
+- base chain の作成（regular chain を base chain にするのを含む）・`type`・`hook`・`priority`・`policy` の変更・base chain の削除は、破壊的な変更として budget の `destructive_per_cycle`・`destructive_per_window` に数える。承認は `ensure: absent` と同じく該当する Policy の approval に従う（approval のある Policy なら、承認が揃うまで Apply しない。`sakutei approve` で揃える。approval が無ければ承認なしで進む）。4 つの field の `FieldSpec.Destructive`（create・update・delete）で言う。file の対象も同じ。regular chain と `rules` の変更は当たらない（regular chain の削除は、ほかの削除と同じく破壊的な変更に数える）。
 - 管理用の ssh を通す最小限のルールは Sakutei の外で保守し、宣言した base chain から `jump` で参照する（E-B4）。その chain は Range の `external_owners` で外す。
 - 専用ツールの config ファイル（既定 `/etc/sakutei/nft-guard.json`）は root が所有し、group・other が書けないようにする。sudoers で許可するのは専用ツールだけにする。
 

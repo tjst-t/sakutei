@@ -52,6 +52,10 @@
 //     必須（policy を書き忘れて既定の accept にしないため）。宣言が regular chain なのに
 //     現実が base chain なら Unknown にする（既定の拒否の chain のルールを、policy を
 //     宣言せずに変えない、E-B3）。
+//   - base chain の作成・type・hook・priority・policy の変更・base chain の削除は、
+//     破壊的な変更として budget に数える。承認は ensure: absent と同じく Policy の
+//     approval に従う（Schema の FieldSpec.Destructive。宣言と観測の field だけで
+//     決まるので Classifier は持たない、E-B3）。
 //   - live の base chain の宣言には apply.transaction（two-phase Apply）を書く（締め出しの
 //     防止、E-B3）。Prepare は専用ツールの arm（コピーとホスト側の時間切れの rollback）と
 //     apply、Commit は disarm、Rollback は専用ツールの rollback。Sakutei が落ちても接続が
@@ -140,15 +144,22 @@ func Module(settings map[string]any) (core.Provider, error) {
 	return p, nil
 }
 
+// baseDestructive は base chain の field の破壊的な変更（§7.1、E-B3）。base chain の
+// 作成（4 つを宣言して作る・regular chain を base chain にする）、type・hook・
+// priority・policy の変更、base chain の削除（観測に 4 つがある）は、パケットの通り道
+// を変えるので budget の破壊的な変更に数える（承認は Policy の approval に従う）。
+// regular chain と rules の変更は当たらない。
+const baseDestructive = core.DestructiveOnCreate | core.DestructiveOnUpdate | core.DestructiveOnDelete
+
 // Schema は chain の field。
 func (p *Provider) Schema() core.Schema {
 	return core.Schema{Version: Version, Kinds: map[string]core.KindSchema{
 		Kind: {Fields: map[string]core.FieldSpec{
 			"rules":    {Type: core.List},
-			"type":     {Type: core.String, Identity: true},
-			"hook":     {Type: core.String, Identity: true},
-			"priority": {Type: core.Int, Identity: true},
-			"policy":   {Type: core.String},
+			"type":     {Type: core.String, Identity: true, Destructive: baseDestructive},
+			"hook":     {Type: core.String, Identity: true, Destructive: baseDestructive},
+			"priority": {Type: core.Int, Identity: true, Destructive: baseDestructive},
+			"policy":   {Type: core.String, Destructive: baseDestructive},
 		}},
 	}}
 }

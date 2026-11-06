@@ -310,7 +310,7 @@ type Validator interface {
 | `DestructiveDelete` | 宣言から消えても、既定で消さない type | E-C3・N-C2 |
 | `Transactor` | Prepare → confirm → Commit。Commit を呼ばなければ、相手のタイムアウトで戻る | E-B3・E-B8・E-B9・N-B2・N-D5・N-K9 |
 | `Invoker` | 観測に残らない一回きりの操作（boot_once・reset・migrate・drain・upgrade）。Procedure からだけ呼ぶ | E-A2・E-B11・N-D4・N-E2・N-A11 |
-| `Classifier` | 状況で破壊的になる変更（volume の付け替え・base chain の作成・保持の設定の変更）を、plan の時点で言う | E-C2・E-B3・E-C1 |
+| `Classifier` | 状況で破壊的になる変更（volume の付け替え・FW の規則の変更・保持の設定の変更）を、plan の時点で言う。宣言と観測の field だけで決まるもの（nftables の base chain の作成など）は `FieldSpec.Destructive` で書く | E-C2・E-B3・E-C1 |
 | `Validator` | 読み込み時に、provider 固有の誤り（範囲の外・confirm の先の不足・宣言だけで決まる値の誤り）を reject する。読み込みは相手に触れない。だから相手から読まないと分からない決まり（BIOS の attribute registry など）は、Apply の前に確認する | E-I7・E-A4・E-B3 |
 | `DesiredObserver`（interface は持たない） | 宣言を見ないと観測できない縮退（Ansible の check mode・テンプレートファイル）。この provider は List と prune を持てない。コアは宣言を Observe に渡さないので、interface としては持たない。provider の `Validate` が宣言を ID ごとに覚え、`Observe` がそれを使う（guest-os の marks と同じ形。Stage 8f で決めた）。ずれは、宣言した field の 1 つ（ansible は `module`、template-file は `template`）の観測の値で表す | E-E3・E-E5・N-E5 |
 
@@ -1024,7 +1024,7 @@ provider の作者は、自分の provider と fake の相手（またはモッ�
 | v2 | 新しいモジュール | 移植の要点 | ユースケース |
 |---|---|---|---|
 | dnszone | `dnszone` | ゾーンの指定は Range の `args.zone` へ。SOA のシリアルを上げるのは Apply の中のまま（管理するレコードを書き換えた Apply・Delete のときだけ。新しい値は今日の `YYYYMMDD00`（UTC）と今の値 + 1 の大きいほう、32 ビットの上限を超えるなら止める。シリアルは Diff の対象にしない）。v2 の provider の設定 `soa_serial: keep` は Resource の field `soa_serial`（`bump`（既定）・`keep`。観測せず Diff の対象にしない）にし、`keep` の宣言の Apply・Delete はシリアルを上げない。宣言の無いレコードを prune で消すときは上げる | E-B1・N-B11 |
-| nftables（file・live）＋ sakutei-nft-guard | `nftables`（専用ツールはパッケージ `nftguard` とバイナリ `sakutei-nft-guard`） | base chain の守りは `Transactor`（Prepare＝guard の check・arm（コピーとタイムアウトでの戻し）・apply、Commit＝disarm、Rollback＝guard の rollback）。live の base chain の宣言は、`apply.transaction` を書かなければ読み込み時にエラーにする。confirm の先は Resource の `confirm`（`phase`）。base chain の作成・policy の変更を破壊的な変更として数える `Classifier` は**未実装**（§8.1）。`host` と `tables` は Range へ | E-B2・E-B3・E-B4・N-B9 |
+| nftables（file・live）＋ sakutei-nft-guard | `nftables`（専用ツールはパッケージ `nftguard` とバイナリ `sakutei-nft-guard`） | base chain の守りは `Transactor`（Prepare＝guard の check・arm（コピーとタイムアウトでの戻し）・apply、Commit＝disarm、Rollback＝guard の rollback）。live の base chain の宣言は、`apply.transaction` を書かなければ読み込み時にエラーにする。confirm の先は Resource の `confirm`（`phase`）。base chain の作成（4 つを宣言して作る・regular chain を base chain にする）・`type`・`hook`・`priority`・`policy` の変更・base chain の削除は、破壊的な変更として budget と承認に通す（承認は該当する Policy の approval に従う）。どれも宣言と観測の field だけで決まるので、`Classifier` でなく 4 つの field の `FieldSpec.Destructive`（create・update・delete）で書く。`host` と `tables` は Range へ | E-B2・E-B3・E-B4・N-B9 |
 | redfish-system | `redfish` の `system` | 電源の切り替え中は Converging。`power: "Off"` は GracefulShutdown だけを送る。強制の停止・再起動は `Invoker` の `force_off`・`force_restart`（どちらも破壊的） | E-A1・N-A1 |
 | redfish の boot_once・reset | `redfish` の `Invoker`（`system` の `boot_once`・`reset`） | `ErrNotSent` の判定をそのまま移す | E-A2・N-A2 |
 | redfish-virtual-media | `redfish` の `virtual-media` | 変更なし | E-A3 |
@@ -1108,7 +1108,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | `status` サブコマンド | §2.1・§5.5 | daemon の `/status` だけ |
 | `policy_sets` と `--policy-set` | §3.6・§5.5 | intent の最上位の field として reject する |
 | Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
-| nftables の `Classifier`（base chain の作成・policy の変更を破壊的に数える） | §7.1 | nftables は `Classifier` を持たない |
 | Procedure の `trigger: {policy: …}`・`trigger: before_delete`・step `exec`・`on_failure` の rollback・`disruption` と Event `Disruption` | §3.7・§5.2 | `trigger` は `on_drift`・`manual`、`on_failure` は `halt` だけ。ほかは reject する |
 | Expand の `Now` | §3.8 | `Input` に時刻を渡さない |
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
