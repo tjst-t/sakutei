@@ -323,3 +323,41 @@ func TestExpectRevision(t *testing.T) {
 		t.Fatalf("今の revision で exit=%d %s", code, errOut)
 	}
 }
+
+// TestStatusCause（#232）：status も plan と同じ revision と変更ごとの原因を出し、
+// --expect-revision が違えば reject する（終了コード 2）。
+func TestStatusCause(t *testing.T) {
+	e := causeSetup(t)
+	if code, _, errOut := e.run("reconcile", "--intent", e.intent, "--config", e.config, "--record", e.record); code != cli.ExitOK {
+		t.Fatalf("exit=%d %s", code, errOut)
+	}
+	causeWorld(t, e, 2) // 現実を手で変えた
+	rev := e.revision(t)
+	code, out, errOut := e.run("status", "--intent", e.intent, "--config", e.config, "--record", e.record, "--json", "--expect-revision", rev)
+	if code != cli.ExitOK {
+		t.Fatalf("exit=%d %s", code, errOut)
+	}
+	var r struct {
+		Revision string `json:"revision"`
+		Changes  []struct {
+			Resource string `json:"resource"`
+			Cause    string `json:"cause"`
+		} `json:"changes"`
+	}
+	if err := json.Unmarshal([]byte(out), &r); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	causes := map[string]string{}
+	for _, c := range r.Changes {
+		if c.Cause != "" {
+			causes[c.Resource] = c.Cause
+		}
+	}
+	if r.Revision != rev || !reflect.DeepEqual(causes, map[string]string{"dns/record/www": "drift"}) {
+		t.Fatalf("status: %s", out)
+	}
+	write(t, e.inventory, "hosts: [n1, n2]\n")
+	if code, _, _ := e.run("status", "--intent", e.intent, "--config", e.config, "--record", e.record, "--expect-revision", rev); code != cli.ExitRejected {
+		t.Fatalf("違う revision で exit=%d", code)
+	}
+}
