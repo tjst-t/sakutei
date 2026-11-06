@@ -448,12 +448,15 @@ func (r *Record) MarkTempPolicyAudited(t TempPolicy) error {
 }
 
 // Command は CLI から cycle への頼み（commands/<名前>.json）：Procedure を起こす（start）・
-// 取り消す（cancel）。cycle が監査に残してから消す。
+// 取り消す（cancel）・provider のバージョンを受け入れる（accept-version）。cycle が監査に
+// 残してから消す。
 type Command struct {
-	Kind      string    `json:"kind"` // start・cancel
+	Kind      string    `json:"kind"` // start・cancel・accept-version
 	Procedure string    `json:"procedure,omitempty"`
-	Target    string    `json:"target,omitempty"` // start の --target（名前）
-	RunID     string    `json:"run_id,omitempty"` // cancel
+	Target    string    `json:"target,omitempty"`   // start の --target（名前）
+	RunID     string    `json:"run_id,omitempty"`   // cancel
+	Provider  string    `json:"provider,omitempty"` // accept-version
+	Version   string    `json:"version,omitempty"`  // accept-version で受け入れるバージョン
 	By        string    `json:"by"`
 	Reason    string    `json:"reason,omitempty"`
 	At        time.Time `json:"at"`
@@ -479,8 +482,11 @@ func WriteCommand(dir string, c Command) (string, error) {
 }
 
 // Commands は頼みを名前順（書いた順）に読む。
-func (r *Record) Commands() ([]Command, error) {
-	root := filepath.Join(r.dir, commandDir)
+func (r *Record) Commands() ([]Command, error) { return ReadCommands(r.dir) }
+
+// ReadCommands はロックを取らずに頼みを読む（plan）。
+func ReadCommands(dir string) ([]Command, error) {
+	root := filepath.Join(dir, commandDir)
 	ents, err := os.ReadDir(root)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil

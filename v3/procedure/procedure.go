@@ -68,6 +68,9 @@ type Input struct {
 	Checks map[string]core.CheckFunc
 	// Daemon は daemon の cycle か。one-shot 実行は critical の step を進めない（§2.2）。
 	Daemon bool
+	// VersionHold はバージョンをまだ受け入れていない provider → 理由。その provider の
+	// 対象の Procedure を起こさず、書く step を進めない（不変条件 23）。
+	VersionHold map[string]string
 	// Exec が nil なら何も書かない（plan・進めない cycle）。
 	Exec *Exec
 }
@@ -417,6 +420,9 @@ func runID(proc string, target core.ID, now time.Time, cycle uint64) string {
 // blocked は対象に該当する Policy が Procedure を進めない理由（report・Record が読めない）。
 // window の外・freeze は Procedure の起動と書く step にも効く（E-J3・E-J4）。
 func (x *run) blocked() string {
+	if why := x.e.in.VersionHold[x.target.Provider()]; why != "" {
+		return why
+	}
 	var report []string
 	for _, p := range x.e.in.Policies {
 		if p.Mode == core.ModeReport && p.Select.Matches(x.target.Type, x.labels) {

@@ -38,7 +38,7 @@ v3 のコアの外に置くモジュールをまとめた Go モジュール `gi
 - [sink と承認ツール](#sink-と承認ツール)
 - [移行と import のツール](#移行と-import-のツール)
 
-統合テストは、それぞれの provider の節の最後に置いた。どれも sudo（パスワードなし）などが要るので、`make check`・`make test`・CI には入れていない。
+統合テストは、それぞれの provider の節の最後に置いた。どれも sudo（パスワードなし）などが要るので、`make check`・`make test`・CI には入れていない。統合テストは、新しい Record に provider の今のバージョンを受け入れた marks を先に置いてから回す（`internal/testrecord`。置かなければ、差分の出る最初の reconcile は `sakutei accept-version` まで止まる。コアの不変条件 23）。
 
 ## パッケージの一覧
 

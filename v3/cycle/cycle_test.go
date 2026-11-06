@@ -41,6 +41,9 @@ var schema = core.Schema{Version: "fake/1", Kinds: map[string]core.KindSchema{
 	"ro":  {ObserveOnly: true, Fields: map[string]core.FieldSpec{"version": {Type: core.String}}},
 }}
 
+// accepted は provider p のバージョンを受け入れた marks。
+var accepted = map[string]record.VersionMark{"p": {Version: schema.Version}}
+
 func rid(kind, name string) core.ID { return core.ID{Type: "p/" + kind, Name: name} }
 
 func present(f core.Fields) core.Observation {
@@ -72,6 +75,10 @@ func newHarness(t *testing.T) *harness {
 	t.Helper()
 	rec, err := record.Open(filepath.Join(t.TempDir(), "record"))
 	if err != nil {
+		t.Fatal(err)
+	}
+	// provider のバージョンは受け入れてある（不変条件 23 は version_test.go で確かめる）。
+	if err := rec.WriteMarks(record.Marks{ProviderVersions: accepted}); err != nil {
 		t.Fatal(err)
 	}
 	h := &harness{t: t, p: fake.New(schema), rec: rec, clock: &clock{t: time.Date(2026, 11, 5, 22, 0, 0, 0, time.UTC)}}

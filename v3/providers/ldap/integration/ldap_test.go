@@ -39,6 +39,7 @@ import (
 
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/ldap"
 )
 
@@ -395,6 +396,7 @@ func checkSecrets(t *testing.T, what, out string) {
 // run は sakutei の verb（plan・reconcile）を cfg で回す。
 func run(t *testing.T, verb, cfg string) (plan.Result, int, string) {
 	t.Helper()
+	testrecord.AcceptVersions(t, filepath.Join(lab.dir, "intent"), cfg, filepath.Join(lab.dir, "record"), cli.WithModule("ldap", ldap.Module))
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(context.Background(), []string{verb, "--intent", filepath.Join(lab.dir, "intent"), "--config", cfg,
 		"--record", filepath.Join(lab.dir, "record"), "--json"},

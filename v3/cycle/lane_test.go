@@ -156,7 +156,7 @@ func TestLaneReimagePairs(t *testing.T) {
 	for _, rg := range h.in.Ranges {
 		counts[rg.Key()] = 1
 	}
-	if err := h.rec.WriteMarks(record.Marks{Cycle: 1, RangeCounts: counts}); err != nil {
+	if err := h.rec.WriteMarks(record.Marks{Cycle: 1, RangeCounts: counts, ProviderVersions: accepted}); err != nil {
 		t.Fatal(err)
 	}
 	h.in.Policies = []core.Policy{

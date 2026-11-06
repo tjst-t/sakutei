@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/tjst-t/sakutei/v3/cli"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/proxmox/pvetest"
 )
 
@@ -93,6 +94,7 @@ network_policy:
 	}
 	common := []string{"--intent", filepath.Join(dir, "intent"), "--config", filepath.Join(dir, "config.yaml")}
 	record := filepath.Join(dir, "record")
+	testrecord.AcceptVersions(t, filepath.Join(dir, "intent"), filepath.Join(dir, "config.yaml"), record, Options()...)
 	reconcile := func() (int, string) { return run(append([]string{"reconcile", "--record", record}, common...)...) }
 
 	// 付け替えは承認が揃うまで Apply しない。規則は VM が無いので失敗しても VM を壊さない。

@@ -57,6 +57,7 @@ func TestInputUnreachable(t *testing.T) {
 	root := t.TempDir()
 	intent, cfg, state, rec, inv := filepath.Join(root, "intent"), filepath.Join(root, "config.yaml"), filepath.Join(root, "state.json"),
 		filepath.Join(root, "record"), filepath.Join(root, "inventory.yaml")
+	acceptVersions(t, rec, "dns")
 	write(t, cfg, `providers:
   dns:
     module: fake

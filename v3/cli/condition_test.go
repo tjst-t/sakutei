@@ -32,6 +32,7 @@ import (
 func TestReconcileBuildsFromEmpty(t *testing.T) {
 	root := t.TempDir()
 	cfg, intent, rec := filepath.Join(root, "config.yaml"), filepath.Join(root, "intent"), filepath.Join(root, "record")
+	acceptVersions(t, rec, "p")
 	write(t, cfg, `providers:
   p:
     module: fake

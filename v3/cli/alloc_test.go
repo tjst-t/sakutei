@@ -48,6 +48,7 @@ func newAllocEnv(t *testing.T, pool string) allocEnv {
             ip: string
 `)
 	write(t, filepath.Join(e.intent, "pools.yaml"), pool)
+	acceptVersions(t, e.record, "pve")
 	return e
 }
 

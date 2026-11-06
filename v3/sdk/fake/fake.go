@@ -277,8 +277,20 @@ func (p *Provider) Calls() Calls {
 	return p.calls
 }
 
-// Schema は作るときに渡した Schema。
-func (p *Provider) Schema() core.Schema { return p.schema }
+// Schema は作るときに渡した Schema（SetVersion で変えたバージョン）。
+func (p *Provider) Schema() core.Schema {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.schema
+}
+
+// SetVersion は Schema のバージョンを変える（provider の版が変わった cycle を作る、
+// 不変条件 23）。
+func (p *Provider) SetVersion(v string) {
+	p.mu.Lock()
+	p.schema.Version = v
+	p.mu.Unlock()
+}
 
 // Observe は置いた答えを返す。
 func (p *Provider) Observe(_ context.Context, ids []core.ID) (map[core.ID]core.Observation, error) {

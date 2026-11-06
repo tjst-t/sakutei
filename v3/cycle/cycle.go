@@ -217,6 +217,22 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 		pin.ReportOnly = st.reportOnly
 	}
 
+	// Step 3：provider のバージョンを marks と比べ、sakutei accept-version の頼みを効かせる
+	// （不変条件 23）。受け入れていない provider の変更は report にする。
+	vers := checkVersions(in.Providers, marks)
+	var cmds []record.Command
+	if pin.ReportOnly == "" {
+		all, err := in.Record.Commands()
+		if err != nil {
+			errs = append(errs, "依頼（commands/）が読めない: "+err.Error())
+		}
+		var accept []record.Command
+		accept, cmds = splitCommands(all)
+		vers.accept(accept, &stateExec{rec: in.Record, audit: audit}, now, &errs)
+	}
+	marks.Ineffective = forgetIneffective(marks.Ineffective, vers.done)
+	pin.Marks, pin.VersionHold = marks, vers.reasons()
+
 	// Step 3〜5。
 	r := plan.Decide(ctx, pin)
 	r.Verb = "reconcile"
@@ -354,6 +370,9 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 		merge(&r, plan.Decide(ctx, sub))
 	}
 
+	// 受け入れていない provider に差分が出たか。出なければ受け入れる（不変条件 23）。
+	vers.settle(&r, &stateExec{rec: in.Record, audit: audit}, now, &errs)
+
 	// 承認の依頼を書く（無い・使った・期限切れ・要件が変わった、E-L2）。
 	for i := range r.Changes {
 		c := &r.Changes[i]
@@ -388,12 +407,9 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	// Step 6：Procedure を進める（§3.7）。書き込む step は budget を cycle の変更と
 	// 合わせて数える（不変条件 20）。
 	pin2 := procedure.Input{Procedures: in.Procedures, Resources: in.Resources, Readers: readers, Policies: st.policies,
-		Runs: st.runs, Approvals: st.approvals, Changes: r.Changes, Now: now, Cycle: marks.Cycle + 1, Checks: in.Checks, Daemon: in.Daemon}
+		Runs: st.runs, Approvals: st.approvals, Changes: r.Changes, Now: now, Cycle: marks.Cycle + 1, Checks: in.Checks, Daemon: in.Daemon,
+		VersionHold: vers.reasons()}
 	if pin.ReportOnly == "" {
-		cmds, err := in.Record.Commands()
-		if err != nil {
-			errs = append(errs, "依頼（commands/）が読めない: "+err.Error())
-		}
 		pin2.Exec = &procedure.Exec{Record: in.Record, Audit: audit, Providers: in.Providers, Commands: cmds,
 			Reserve: func(names []string, destructive bool) string {
 				return reserve(&r, st.policies, names, destructive, used, firedDestructive, marks, base, now, in.Record)
@@ -421,7 +437,8 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	ineffective := countIneffective(&r, marks)
 	next := record.Marks{Cycle: marks.Cycle + 1, At: now, RangeCounts: nextCounts(r, marks, gone), BudgetWindows: windows,
 		Ineffective: ineffective, InputCounts: inputCounts(marks, in.InputCounts),
-		Lanes: lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] })}
+		Lanes:            lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] }),
+		ProviderVersions: vers.marks(marks, now)}
 	if err := in.Record.WriteMarks(next); err != nil {
 		errs = append(errs, "Record に書けない: "+err.Error())
 	}
@@ -457,12 +474,26 @@ func Plan(ctx context.Context, in Input, dir string, marks record.Marks, reportO
 	if reportOnly == "" {
 		reportOnly = st.reportOnly
 	}
+	// provider のバージョン。待っている sakutei accept-version の頼みは、次の cycle と同じに
+	// 効かせて出す（頼みは消さない）。
+	vers := checkVersions(in.Providers, marks)
+	if dir != "" {
+		cmds, err := record.ReadCommands(dir)
+		if err != nil {
+			st.errs = append(st.errs, "依頼（commands/）が読めない: "+err.Error())
+		}
+		accept, _ := splitCommands(cmds)
+		vers.accept(accept, nil, now, &st.errs)
+	}
+	marks.Ineffective = forgetIneffective(marks.Ineffective, vers.done)
 	r := plan.Decide(ctx, plan.Input{Resources: in.Resources, Ranges: in.Ranges, Policies: st.policies, Readers: readers,
 		Marks: marks, Now: now, ReportOnly: reportOnly, Checks: in.Checks, Approvals: st.approvals, Handover: handover, Held: held,
-		Incomplete: in.Incomplete})
+		Incomplete: in.Incomplete, VersionHold: vers.reasons()})
 	r.Temporary = st.temporary
+	vers.settle(&r, nil, now, &st.errs)
 	pout := procedure.Run(ctx, procedure.Input{Procedures: in.Procedures, Resources: in.Resources, Readers: readers,
-		Policies: st.policies, Runs: st.runs, Approvals: st.approvals, Changes: r.Changes, Now: now, Checks: in.Checks, Daemon: in.Daemon})
+		Policies: st.policies, Runs: st.runs, Approvals: st.approvals, Changes: r.Changes, Now: now, Checks: in.Checks, Daemon: in.Daemon,
+		VersionHold: vers.reasons()})
 	r.Runs, r.Halts = pout.Runs, append(r.Halts, pout.Halts...)
 	r.Temporary = append(r.Temporary, procedure.Temporary(st.runs)...)
 	r.Errors = append(r.Errors, st.errs...)

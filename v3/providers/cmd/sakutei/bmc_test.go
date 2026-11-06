@@ -32,6 +32,7 @@ import (
 	"testing"
 
 	"github.com/tjst-t/sakutei/v3/cli"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/redfish/redfishtest"
 )
 
@@ -102,6 +103,7 @@ procedures:
 		code := cli.Run(context.Background(), args, &out, &errOut, Options()...)
 		return code, out.String() + errOut.String()
 	}
+	testrecord.AcceptVersions(t, filepath.Join(dir, "intent"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "record"), Options()...)
 
 	// plan は比べるだけ。キューが溜まっている間は電源を入れない。
 	code, out := run("plan")

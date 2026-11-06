@@ -61,6 +61,7 @@ func newHuman(t *testing.T, intentYAML string) *human {
 `)
 	write(t, filepath.Join(h.intent, "a.yaml"), intentYAML)
 	write(t, h.state, `{"sw/device/gw1": {"availability": "present", "fields": {"os": "1.0", "note": "a"}}}`+"\n")
+	acceptVersions(t, h.recd, "sw")
 	return h
 }
 

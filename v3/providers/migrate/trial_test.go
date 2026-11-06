@@ -40,6 +40,7 @@ import (
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/providers/dnszone"
 	"github.com/tjst-t/sakutei/v3/providers/guestos"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/nftables"
 	"github.com/tjst-t/sakutei/v3/providers/redfish"
 	"github.com/tjst-t/sakutei/v3/providers/sqlmigrate"
@@ -225,9 +226,12 @@ func TestTrialPlansMatchV2(t *testing.T) {
 			}
 			so.Reset()
 			se.Reset()
-			planArgs := []string{"plan", "--intent", filepath.Join(out, "intent"), "--config", filepath.Join(out, "config.yaml"), "--json"}
+			// v2 と同じく、provider のバージョンは受け入れてあるものとして比べる（不変条件 23）。
+			rec := filepath.Join(w, "record")
+			testrecord.AcceptVersions(t, filepath.Join(out, "intent"), filepath.Join(out, "config.yaml"), rec, modules()...)
+			planArgs := []string{"plan", "--intent", filepath.Join(out, "intent"), "--config", filepath.Join(out, "config.yaml"), "--json",
+				"--record", rec}
 			if tc.V3Record {
-				rec := filepath.Join(w, "record")
 				restore := snapshot(t, w, rec)
 				code := cli.Run(context.Background(), []string{"reconcile", "--intent", filepath.Join(out, "intent"),
 					"--config", filepath.Join(out, "config.yaml"), "--record", rec}, &so, &se, modules()...)
@@ -250,7 +254,6 @@ func TestTrialPlansMatchV2(t *testing.T) {
 				}
 				so.Reset()
 				se.Reset()
-				planArgs = append(planArgs, "--record", rec)
 			}
 			code := cli.Run(context.Background(), planArgs, &so, &se, modules()...)
 			if code != cli.ExitOK {

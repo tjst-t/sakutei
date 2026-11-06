@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/tjst-t/sakutei/v3/cli"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 )
 
 func TestGuestOSMarkerGatesDownstream(t *testing.T) {
@@ -72,6 +73,7 @@ func TestGuestOSMarkerGatesDownstream(t *testing.T) {
 		code := cli.Run(context.Background(), args, &out, &errOut, Options()...)
 		return code, out.String() + errOut.String()
 	}
+	testrecord.AcceptVersions(t, filepath.Join(dir, "intent"), filepath.Join(dir, "config.yaml"), filepath.Join(dir, "record"), Options()...)
 	applied := func() bool {
 		b, err := os.ReadFile(state)
 		if err != nil {

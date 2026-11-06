@@ -18,6 +18,7 @@ v2（v1）との違い：
 - ID は dnszone が `<FQDN>/<型>`（type `dns/record`）、nftables が `<host>/<family>/<table>/<chain>`（type `fw/chain`）。`rules` はルール文のリスト。
 - import は別のツール `sakutei-import`（Stage 9、下の「v2 の intent を新しいコアへ書き直す」）。status の代わりに plan がずれを出す。
 - alert-only は `sakutei freeze`（理由・期限・誰が。`unfreeze` で終える）。
+- 新しい Record の最初の reconcile は、provider のバージョンを受け入れていないので、差分が出れば Apply せずに止まる（終了コード 4）。`sakutei accept-version dns`・`sakutei accept-version fw` で受け入れてから reconcile する（設計書 §3.6 の「provider のバージョンでの停止」）。
 - 宣言から外したものは `ranges` の `prune: false`（既定）なら削除せず、unmanaged として出す。`prune: true` にしても、前の cycle の件数が無いとき・budget（`budget.destructive_per_cycle`）を超えるときは削除しない。
 
 同じ手順と v1 の試用の D3（unmanaged の削除が budget で halt する）を `v3/providers/cmd/sakutei` の `TestTrial` が回す（`make test` に入る）。

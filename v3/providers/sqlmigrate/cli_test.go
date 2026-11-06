@@ -30,6 +30,7 @@ import (
 
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/sqlmigrate"
 )
 
@@ -104,11 +105,13 @@ procedures:
 func (l *cliLab) run(verb string) (plan.Result, int, string) {
 	l.t.Helper()
 	args := []string{verb, "--intent", l.intent, "--config", l.config, "--json"}
+	opt := cli.WithModule("sqlmigrate", sqlmigrate.Module)
 	if verb == "reconcile" {
+		testrecord.AcceptVersions(l.t, l.intent, l.config, l.record, opt)
 		args = append(args, "--record", l.record)
 	}
 	var stdout, stderr bytes.Buffer
-	code := cli.Run(context.Background(), args, &stdout, &stderr, cli.WithModule("sqlmigrate", sqlmigrate.Module))
+	code := cli.Run(context.Background(), args, &stdout, &stderr, opt)
 	var r plan.Result
 	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
 		l.t.Fatalf("%s の出力を読めない: %v\n%s\n%s", verb, err, stdout.String(), stderr.String())

@@ -50,7 +50,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `sdk/hostexec` | provider SDK の、ホストでコマンドを実行する層（ローカル・ssh・sudo）。ホスト鍵は known_hosts で確かめる。到達できなければ `UnreachableError`。接続設定の `hosts:` の読み方 |
 | `sdk/contract` | provider の契約テスト（`Run`、Transaction の `RunTxn`。§6.2、E-P2） |
 | `sdk/fake` | テスト用の fake provider。Go から観測の結果・List の欠け・Apply の失敗・ineffective Apply・上流の奥の到達できない対象・Delete の refuse・one-shot な操作とその失敗（送信できない・送信できたか分からない・送信の途中で止まる）・two-phase Apply（`Prepare` の失敗・変更が別のものを壊す注入・時間切れの `Expire`）を仕込める。CLI からはモジュール `fake` の state のファイルと `ops` で使う |
-| `cli`・`cmd/sakutei` | CLI。`sakutei`（daemon）とサブコマンド `plan`・`reconcile`・`wake`・`audit verify`・`approve`・`reject`・`approvals`・`freeze`・`unfreeze`・`start`・`cancel`・`alloc release`。組み込み用の Option は `WithModule`・`WithSink`・`WithCheck`・`WithExpander`・`WithSecretBackend`・`WithAllocator`。`cmd/sakutei` が組み込む provider は `fake` だけ |
+| `cli`・`cmd/sakutei` | CLI。`sakutei`（daemon）とサブコマンド `plan`・`reconcile`・`wake`・`audit verify`・`approve`・`reject`・`approvals`・`freeze`・`unfreeze`・`start`・`cancel`・`accept-version`・`alloc release`。組み込み用の Option は `WithModule`・`WithSink`・`WithCheck`・`WithExpander`・`WithSecretBackend`・`WithAllocator`。`cmd/sakutei` が組み込む provider は `fake` だけ |
 | `internal/yaml` | 行番号を残す YAML のサブセットのパーサ（ブロック形式と 1 行のフロー形式） |
 
 ### cycle の流れ
@@ -59,11 +59,13 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 
 1. Record のロックを取る。取れなければ何も進めない cycle になる。
 2. temporary Policy・承認・Procedure の進捗を読み、audit に残す。
-3. `plan.Decide` と同じ判定で、wave ごとに Apply する。
-4. settle を待ってから再観測する。上流が反映されたら、下流を同じ cycle で re-observe して Apply する。
-5. Procedure を進める。
-6. ineffective Apply の回数・marks・audit を書く。
-7. 通知の状態を進めて sink へ送り、health を書く。
+3. provider のバージョンを marks と比べ、`accept-version` の要求を効かせる（下の「provider のバージョン」）。
+4. `plan.Decide` と同じ判定で、wave ごとに Apply する。
+5. settle を待ってから再観測する。上流が反映されたら、下流を同じ cycle で re-observe して Apply する。
+6. 受け入れていない provider に差分が出たかを見る。出なければ受け入れる。
+7. Procedure を進める。
+8. ineffective Apply の回数・marks・audit を書く。
+9. 通知の状態を進めて sink へ送り、health を書く。
 
 ### Record のファイル
 
@@ -71,7 +73,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 |---|---|
 | `LOCK` | flock |
 | `format` | Record の形式 |
-| `marks.json` | marks：Range ごとの件数・budget の window・ineffective Apply の回数・外部入力の件数（`input_counts`）・allow の使用数（`lanes`） |
+| `marks.json` | marks：Range ごとの件数・budget の window・ineffective Apply の回数・外部入力の件数（`input_counts`）・allow の使用数（`lanes`）・provider のバージョン（`provider_versions`） |
 | `audit/` | audit（各行が前の行のハッシュを持つハッシュチェーン） |
 | `events/` | `state.json`（今 firing の一覧）・`outbox/`・`cursors/`（sink ごとの位置。audit の位置は `cursors/audit/`） |
 | `health.json` | health |
@@ -79,7 +81,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `runs/` | Procedure の進捗 |
 | `approvals/` | 承認リクエストと承認・拒否 |
 | `temp-policies/` | temporary Policy（freeze） |
-| `commands/` | start・cancel の要求 |
+| `commands/` | start・cancel・accept-version の要求 |
 | `alloc/` | 採番のファイルの写し |
 
 ## コマンド
@@ -99,6 +101,7 @@ $ cd v3 && go run ./cmd/sakutei freeze    --record <dir> --reason … --until <�
 $ cd v3 && go run ./cmd/sakutei unfreeze  <名前> --record <dir> --reason … [--as <名前>]
 $ cd v3 && go run ./cmd/sakutei start     <procedure> --record <dir> [--target <名前>] [--reason …] [--as <名前>]
 $ cd v3 && go run ./cmd/sakutei cancel    <run-id> --record <dir> --reason … [--as <名前>]
+$ cd v3 && go run ./cmd/sakutei accept-version <provider> --record <dir> [--reason …] [--as <名前>]
 $ cd v3 && go run ./cmd/sakutei alloc release <pool> <value> --intent <dir> --record <dir> --reason … [--as <名前>]
 ```
 
@@ -118,7 +121,7 @@ $ cd v3 && go run ./cmd/sakutei alloc release <pool> <value> --intent <dir> --re
 | 1 | 実行時エラー（Apply の失敗・Record に書けない） |
 | 2 | 読み込み時にエラーにした（reject） |
 | 3 | drift か Unknown が残る（report・待ち・初めての cycle で消さない unmanaged を含む） |
-| 4 | halt した（budget・List の急減・ineffective Apply の上限・`on_unknown: block` の条件が不明） |
+| 4 | halt した（budget・List の急減・ineffective Apply の上限・`on_unknown: block` の条件が不明・受け入れていない provider のバージョンで差分が出た） |
 
 ## Stage 2 の決まり
 
@@ -641,6 +644,26 @@ Procedure：
 - 収束させない範囲は、Policy の `mode: report` で書く。
 
 組み込むモジュールの一覧は `providers/builtin`（`sakutei` と `sakutei-import` が同じ一覧を使う）。
+
+## provider のバージョン（不変条件 23）
+
+provider の `Schema().Version`（比べ方・正規形が変われば上げる）が marks の `provider_versions` の受け入れたバージョンと違う cycle は、その provider について次のようにする。
+
+- その provider の変更（create・update・delete・prune）を report にし、その provider の対象の Procedure も開始せず、書き込む step も進めない。
+- 差分が出なければ（その provider の宣言が全部観測でき、宣言どおりで、List が完全なら）新しいバージョンを受け入れる。audit に `version.accept` を残す。
+- 差分が出たら halt する（Event `Halt`、`scope` は `provider <名前>`、終了コード 4）。marks に受け入れを待つバージョン（`pending`）を置き、`sakutei accept-version <provider>` まで report のまま。
+- 差分は出ないが観測できないものがあれば、受け入れずに次の cycle を待つ（halt はしない）。
+- marks に無い provider（新しい Record・Record を失った）も、受け入れていないものとして扱う。最初の cycle に差分が出れば `accept-version` が要る。
+- Record が読めない cycle・ロックがほかにある cycle は、halt も受け入れもしない（止める理由はそちら）。
+
+`sakutei accept-version <provider>`：
+
+- marks の `pending` を受け入れる要求を `commands/` に書くだけ（ロックは取らない）。`pending` が無ければエラー（終了コード 1）。
+- 次の cycle は、要求のバージョンが今のバージョンと同じときだけ受け入れ、同じ cycle から Apply する。要求のあとでバージョンがまた変わっていれば受け入れない。どちらも audit に残して要求を消す。
+- 人が受け入れた provider は、ineffective Apply の回数を数え直す（不変条件 13）。
+- `plan` は待っている要求を次の cycle と同じように効かせて出す（要求は消さない）。
+
+plan と reconcile の結果（JSON の `versions`、文の「provider … のバージョン」）に、受け入れていなかった provider の扱い（`accepted`・`auto`・`pending`・`waiting`）を出す。
 
 ## テスト
 

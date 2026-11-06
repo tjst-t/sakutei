@@ -229,6 +229,27 @@ type Result struct {
 	Temporary []Temporary `json:"temporary,omitempty"`
 	// Runs は Procedure の対象ごとの進み（§3.7）。
 	Runs []RunStatus `json:"runs,omitempty"`
+	// Versions はバージョンを受け入れていなかった provider の、この cycle の扱い
+	// （E-J12・N-S1・N-P3・不変条件 23）。
+	Versions []VersionStatus `json:"versions,omitempty"`
+}
+
+// provider のバージョンの扱い（VersionStatus.State）。
+const (
+	VersionAccepted = "accepted" // sakutei accept-version で受け入れた
+	VersionAuto     = "auto"     // 差分が出なかったので受け入れた
+	VersionPending  = "pending"  // 差分が出たので sakutei accept-version を待つ
+	VersionWaiting  = "waiting"  // 観測できないものがあるので、差分が出ないことを確かめられない
+)
+
+// VersionStatus は provider 1 つのバージョンの扱い。Accepted は前に受け入れたバージョン
+// （無ければ空）、Current は今の Schema のバージョン。
+type VersionStatus struct {
+	Provider string `json:"provider"`
+	Accepted string `json:"accepted,omitempty"`
+	Current  string `json:"current"`
+	State    string `json:"state"`
+	By       string `json:"by,omitempty"` // accepted のときの受け入れた人
 }
 
 // Temporary は効いている一時的な Policy 1 つ。
@@ -588,6 +609,9 @@ func (r Result) WriteText(w io.Writer) error {
 		}
 		fmt.Fprintln(&b)
 	}
+	for _, v := range r.Versions {
+		writeVersion(&b, v)
+	}
 	for _, h := range r.Halts {
 		fmt.Fprintf(&b, "halt: %s: %s\n", h.Scope, h.Reason)
 	}
@@ -638,6 +662,24 @@ func writeRun(b *strings.Builder, s RunStatus) {
 	}
 	if s.Error != "" {
 		fmt.Fprintf(b, "    誤り: %s\n", s.Error)
+	}
+}
+
+func writeVersion(b *strings.Builder, v VersionStatus) {
+	if v.Accepted == "" {
+		fmt.Fprintf(b, "provider %s のバージョン %s（前に受け入れたものが無い）: ", v.Provider, v.Current)
+	} else {
+		fmt.Fprintf(b, "provider %s のバージョン %s → %s: ", v.Provider, v.Accepted, v.Current)
+	}
+	switch v.State {
+	case VersionAccepted:
+		fmt.Fprintf(b, "%s が受け入れた\n", v.By)
+	case VersionAuto:
+		fmt.Fprintln(b, "差分が出なかったので受け入れた")
+	case VersionPending:
+		fmt.Fprintf(b, "差分が出たので、sakutei accept-version %s で受け入れるまで Apply しない\n", v.Provider)
+	default:
+		fmt.Fprintln(b, "観測できないものがあるので、受け入れを待つ（Apply しない）")
 	}
 }
 

@@ -79,9 +79,7 @@ func (tr *trial) edit(f, old, new string) {
 func (tr *trial) run(args ...string) (int, string) {
 	var out, errOut bytes.Buffer
 	switch args[0] {
-	case "plan":
-		args = append(args, "--intent", tr.path("intent"), "--config", tr.path("config.yaml"))
-	case "reconcile":
+	case "plan", "reconcile":
 		args = append(args, "--intent", tr.path("intent"), "--config", tr.path("config.yaml"), "--record", tr.path("record"))
 	default:
 		args = append(args, "--record", tr.path("record"))
@@ -113,7 +111,18 @@ func TestTrial(t *testing.T) {
 		t.Fatal("plan が書き換えた")
 	}
 
-	// 2. reconcile で 3 件を Apply し、次の plan は変えるものが無い。SOA は書き換え 2 回ぶん。
+	// 2. 新しい Record は provider のバージョンを受け入れていないので、差分が出た最初の
+	// reconcile は Apply せずに止まる（終了コード 4）。accept-version で受け入れると、次の
+	// reconcile で 3 件を Apply し、次の plan は変えるものが無い。SOA は書き換え 2 回ぶん。
+	code, out = tr.run("reconcile")
+	tr.expect(code, out, cli.ExitHalted, "sakutei accept-version dns", "sakutei accept-version fw")
+	if tr.read("example.com.zone") != zone0 || tr.read("firewall.rules") != rules0 {
+		t.Fatal("バージョンを受け入れる前に書き換えた")
+	}
+	for _, p := range []string{"dns", "fw"} {
+		code, out = tr.run("accept-version", p, "--as", "trial-user")
+		tr.expect(code, out, cli.ExitOK, "の受け入れを依頼した")
+	}
 	code, out = tr.run("reconcile")
 	tr.expect(code, out, cli.ExitOK)
 	zone := tr.read("example.com.zone")

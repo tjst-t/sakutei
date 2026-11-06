@@ -98,7 +98,7 @@ v2 は 303 件のユースケースのほとんどを満たした。ただし同
 | 0 ロック | Record のロック（flock）を取る | 取れなければ「進めない cycle」になる。観測して、自分の結果と read-only HTTP API に出すだけ。Apply・Delete・Procedure の前進・Record への書き込み・sink への送信はしない（ロックを持つ側がする）。結果に `advanced_elsewhere` を立てる |
 | 1 読み込み | intent・接続設定・Record（一時的な Policy・marks・Procedure の進捗・承認・通知の状態）を読む。外部入力と secret の世代を読む | intent か設定が読めない・形が誤り → その cycle は何もしない（終了コード 2）。Record が読めない → 全体を report に寄せる。外部入力が届かない → Expand に「届かない」と伝える |
 | 2 Expand | Expand を順に呼び、Resource・Range・Policy・Procedure・採番の要求・診断を得る。出力を検証する（同じ ID・未知の field・循環・範囲の重なり・Schema に無い field）。採番の要求があれば空きを選んで intent のファイルに書き足し、Expand をもう 1 回だけ呼ぶ | 検証で reject したら何もしない（終了コード 2）。診断で Unknown にされた Resource は、観測も Apply もしない |
-| 3 観測 | provider ごとに `Observe(ids)` を、Range ごとに `List` を呼ぶ。provider のバージョンを Record の marks と比べる（未実装） | 呼び出しが失敗した ID は Unknown。List が失敗した範囲は「不完全」 |
+| 3 観測 | provider ごとに `Observe(ids)` を、Range ごとに `List` を呼ぶ。provider のバージョンを Record の marks と比べる | 呼び出しが失敗した ID は Unknown。List が失敗した範囲は「不完全」 |
 | 4 比べる | 宣言に書いた field だけを比べ、操作（create・update・delete・prune・なし）を決める。原因（宣言・外部入力・ずれ）を marks のハッシュと比べて付ける（原因は未実装） | Unknown・Converging の Resource は操作なし |
 | 5 方針の判定 | 操作ごとに該当する Policy を合わせ（最も厳しいものが勝つ）、mode・window・budget・承認・allow を判定する。Graph で順番（wave）を決める。Procedure の起動条件を判定する | budget を超えたら、超過分だけ保留するのでなく全体を halt する。承認待ちは Event に出して止める |
 | 6 Apply | wave ごとに Apply・Delete を並べて呼ぶ。Transaction を持つ provider には two-phase Apply をする。Procedure を 1 step ずつ進める | 失敗はその Resource だけ。下流は同じ cycle に進めない |
@@ -297,7 +297,7 @@ type Validator interface {
 | `Delete` を分ける | 拒否する（中身がある・子がある・keep の tag がある）ときは理由を返す。コアは消さずに報告を続け、budget に数えない | E-F1・E-G1・E-C2・N-C2・N-F3 |
 | `List` と `Complete` | 不完全なら（ページの打ち切り・権限不足）、その範囲を消さない | E-K2・E-F3 |
 | `WriteContext` | Apply・Delete・Invoke・Prepare のときだけ渡す。provider は書き込み用の credential を、この中（`WriteContext.Secret`）でだけ取り出す | E-G5・N-G3 |
-| `Schema.Version` | バージョンが変わった cycle を検出する（未実装、§8.1） | E-J12・N-S1・N-P3 |
+| `Schema.Version` | バージョンが変わった cycle を検出する（§3.6 の「provider のバージョンでの停止」） | E-J12・N-S1・N-P3 |
 | `FieldSpec.Identity` | 変われば作り直しになる field。物理の座標を選べるようにする | E-A10・N-A8 |
 | `FieldSpec.Type` の List・Set | 順序のある規則は全置換、集合は順不同で比べる | E-B12 |
 | `FieldSpec.Type` の Secret | 値を比べず、世代で比べる。表示は伏せる | E-G2・N-L5 |
@@ -457,7 +457,7 @@ type Policy struct {
 | `policy_sets` と `--policy-set` | 同じ intent で、観測だけの daemon と進める daemon を並べる。宣言に無い名前は reject する。**未実装**（§8.1） | E-M5・N-M7・E-S5・E-J11 |
 | `observe_every` | 遅い装置の観測を間引く（任意。初回・未収束・desired が変わった cycle は必ず観測）。**未実装**（§8.1） | E-N2 |
 | `cycle.interval`・`stuck_after` | cycle の間隔と、続いた状態を stuck に上げる cycle 数 | E-J11・E-H1 |
-| provider のバージョンでの停止 | バージョンが変わった provider の操作は、その cycle を report にする。その cycle に差分が出なければ新しいバージョンを受け入れ、出たら `sakutei accept-version <provider>` まで report。**未実装**（§8.1） | E-J12・N-S1・N-P3 |
+| provider のバージョンでの停止 | バージョンが変わった provider の操作（Procedure の起動と書く step を含む）は、その cycle を report にする。その cycle に差分が出なければ新しいバージョンを受け入れ、出たら halt して `sakutei accept-version <provider>` まで report。差分が出なくても観測できないもの（Unknown・Converging・List が不完全な Range）があれば、受け入れずに次の cycle を待つ。受け入れたバージョンと待っているバージョンは Record の marks（`provider_versions`）に置き、受け入れは audit に残す。marks に無い provider（初めての cycle・Record を失った）も受け入れていないものとして扱う | E-J12・N-S1・N-P3 |
 
 ### 3.7 Procedure（一回きりの手順）
 
@@ -655,10 +655,10 @@ type Allocator interface {
 | Procedure の進捗 | step・送信中の記録・始まりの時刻 | E-K5・N-K5・E-A2・E-F2 |
 | 承認 | 誰が・いつ・何を。承認・拒否・期限切れ・取り消しも残す | E-L2・E-L6・N-L3・E-M4 |
 | 一時的な Policy | freeze・その場の report。理由と期限 | E-J4・N-Q1・N-Q2 |
-| 前の cycle の marks | Range ごとの List の件数・外部入力の件数・Resource ごとの ineffective Apply の回数・budget の window の使用量・allow の使用量と cooling-off の始まり。設計ではさらに provider のバージョンと Expand の入力・出力のハッシュを置く（未実装、§8.1） | E-J12・E-K2・E-K3・E-J13・E-J6・E-J1・E-J2 |
+| 前の cycle の marks | Range ごとの List の件数・外部入力の件数・Resource ごとの ineffective Apply の回数・budget の window の使用量・allow の使用量と cooling-off の始まり・provider のバージョン。設計ではさらに Expand の入力・出力のハッシュを置く（未実装、§8.1） | E-J12・E-K2・E-K3・E-J13・E-J6・E-J1・E-J2 |
 | 通知の状態 | firing の Event の一覧（count・since） | E-H1・E-O3 |
 | outbox | sink ごとの送信位置。送れなくても収束を止めない | E-H2・N-H2 |
-| audit のハッシュチェーン | Apply・Delete・prune・承認・freeze・Procedure の step・採番を、前の行のハッシュでチェーンにする。値は書かない。設計ではバージョンの受け入れも残す（未実装） | E-L1・N-L1・N-L7・E-K7 |
+| audit のハッシュチェーン | Apply・Delete・prune・承認・freeze・Procedure の step・採番・provider のバージョンの受け入れを、前の行のハッシュでチェーンにする。値は書かない | E-L1・N-L1・N-L7・E-K7 |
 | 採番のコピー | intent のファイルのコピー。食い違えば、そのプールから新しい値を出さない | N-B13・E-K4 |
 | health | 最後の cycle の時刻・続いた誤りの数・最後の誤り | E-K11・N-H4 |
 | 置き場は 1 つ | v2 の状態ファイル 9 種を、1 つのディレクトリにまとめる | E-S2・N-S5 |
@@ -742,7 +742,7 @@ type AuditSink interface { // 任意：streams: [audit] で audit のハッシ�
 | 20 | budget を超えたら、超過分だけ保留するのでなく halt する（開いた allow に入れた変更は別の枠で数える）。cycle をまたぐ window を数える | 性質 |
 | 21 | 承認では申請者≠承認者を強制し、要件を満たす異なる承認者だけを数える。承認・拒否・期限切れを audit に残す。Record に書けなければ allow も承認も使わない | 単体／性質（Record の書き込み失敗を注入） |
 | 22 | 一時的な Policy は理由と期限を持ち、期限で消える。Record が読めない cycle は止める側に寄せる | 単体（時計の差し替え） |
-| 23 | provider のバージョンが変わった cycle は、その provider の変更を report にする（未実装、§8.1） | 性質 |
+| 23 | provider のバージョンが変わった cycle は、その provider の変更を report にする | 性質 |
 | **宣言と設定** | | |
 | 24 | Range・除外・方針・採番の結果は intent にだけ置く。設定は接続の情報だけ（設定に範囲を書く field が無い） | 読込：設定の schema に範囲の field が無い |
 | 25 | 同じ ID・未知の field・循環・範囲の重なり・範囲の外の宣言・全部を外す除外は、読み込み時にエラーにする | 読込 |
@@ -769,7 +769,7 @@ record/
 │   ├── request.json             # 依頼。cycle が書く（要件・申請者・期限・pending/used/rejected/expired）
 │   └── by-<承認者>.json          # 判断。CLI と承認ツールが書く。1 人 1 ファイル（書き込みは一時ファイル＋rename）
 ├── temp-policies/<name>.json    # CLI が書く。終えた印は <name>.json.end（cycle と CLI が同じファイルを書き合わない）
-├── commands/<時刻>-<種類>-*.json  # sakutei start・cancel の依頼。cycle が audit に残して消す
+├── commands/<時刻>-<種類>-*.json  # sakutei start・cancel・accept-version の依頼。cycle が audit に残して消す
 ├── marks.json                   # 前の cycle の marks
 ├── events/
 │   ├── state.json               # firing の一覧
@@ -782,7 +782,7 @@ record/
 
 すべて JSON。書き込みは一時ファイルに書いて rename する。Record を失ったときは安全側に寄る：
 - marks が無ければ消さない（不変条件 7）
-- provider のバージョンの受け入れを待つ（23。未実装）
+- provider のバージョンの受け入れを待つ（23。差分が出れば `sakutei accept-version` まで止まる）
 - 進捗が無い Procedure は、done_when で完了していれば起動しない（18）
 - 送信中の記録が無い操作は、観測で完了しているかを見てから起動する
 
@@ -809,11 +809,13 @@ record/
   "input_counts": {"inventory": 48},
   "ineffective": {"pve/vm/app01": {"count": 1, "desired": "sha256:…"}},
   "budget_windows": {"default": {"start": "2026-11-05T00:00:00+09:00", "destructive": 4}},
-  "lanes": {"decommission-rack-3": {"fingerprint": "sha256:…", "used": 12, "seen": "2026-11-04T10:00:00+09:00"}}
+  "lanes": {"decommission-rack-3": {"fingerprint": "sha256:…", "used": 12, "seen": "2026-11-04T10:00:00+09:00"}},
+  "provider_versions": {"dns": {"version": "dnszone/1"},
+                        "pve": {"version": "proxmox/1", "pending": "proxmox/2", "since": "2026-11-05T22:40:00+09:00"}}
 }
 ```
 
-設計では、さらに provider のバージョン（`provider_versions`）と、intent・外部入力・Expand の出力のハッシュ（`hashes`）を置く（未実装、§8.1）。
+`provider_versions` は provider ごとの、受け入れたバージョン（`version`）と、受け入れを待つバージョン（`pending`）とそれを初めて見た時刻（`since`）。`pending` は今のバージョンを受け入れていないときだけ置く。設計では、さらに intent・外部入力・Expand の出力のハッシュ（`hashes`）を置く（未実装、§8.1）。
 
 audit の 1 行：
 
@@ -823,7 +825,7 @@ audit の 1 行：
  "reason": "CHG-1234"}
 ```
 
-ほかに、種類に応じて `error`・`by`・`request`・`procedure`・`run_id`・`step`・`op`・`pool`・`value` が入る。設計では原因（`cause`）と `intent_revision` も残す（未実装、§8.1）。
+ほかに、種類に応じて `error`・`by`・`request`・`procedure`・`run_id`・`step`・`op`・`pool`・`value`・`provider`・`version` が入る。provider のバージョンの受け入れは `version.accept`（人が受け入れたら `by` が入り、差分が出ずに受け入れたら入らない）。設計では原因（`cause`）と `intent_revision` も残す（未実装、§8.1）。
 
 ### 5.2 Events
 
@@ -835,7 +837,7 @@ audit の 1 行：
 | `Unmanaged` | level | 範囲の中の、宣言に無いもの |
 | `Waiting` | level | 依存の条件を待っている |
 | `ApprovalPending` | level | 承認待ち（Policy・gate） |
-| `Halt` | level | budget 超過・ineffective Apply の上限・急減・Procedure の halt（provider のバージョンの変化は未実装） |
+| `Halt` | level | budget 超過・ineffective Apply の上限・急減・Procedure の halt・受け入れていない provider のバージョンで差分が出た（`scope` は `provider <名前>`） |
 | `Frozen` | level | 一時的な Policy が効いている |
 | `DeleteRefused` | level | provider が削除を拒否した |
 | `ProcedureNeedsDaemon` | level | one-shot 実行が critical の step の手前で止まった |
@@ -877,7 +879,7 @@ $ sakutei alloc release <pool> <value> --reason "…"
 $ sakutei audit verify
 ```
 
-どのサブコマンドも `--record` で Record のディレクトリを指す。`--as` を省くと `$USER`。`start` は `--reason`、`freeze` は `--name` も取る（`freeze --mode` に書けるのは `report` だけ）。`alloc release` は `--intent` も要る。`accept-version` は未実装（§8.1）。
+どのサブコマンドも `--record` で Record のディレクトリを指す。`--as` を省くと `$USER`。`start` は `--reason`、`freeze` は `--name` も取る（`freeze --mode` に書けるのは `report` だけ）。`alloc release` は `--intent` も要る。`accept-version` は `--reason` も取る。
 
 承認ツール（別のバイナリ `sakutei-approve`）は、前段の認証の結果から承認者を受け取り、同じ形の 1 ファイルを `approvals/<request-id>/` に書くだけ。コアは認証をしない。
 
@@ -888,7 +890,9 @@ $ sakutei audit verify
   - Procedure の gate なら `<run-id>-<step>`
   - 送る途中で止まった Procedure を続ける承認なら `<run-id>-resume-<step>`
 
-人の判断を書くサブコマンド（approve・reject・freeze・unfreeze・start・cancel）は、ロックを取らずにファイルを書くだけ。それを効かせて audit に残すのは cycle。daemon は、その置き場への書き込みで次の cycle を始める。
+`accept-version` は、前の cycle が marks に置いた受け入れを待つバージョン（`pending`）を受け入れる依頼を `commands/` に書く。待つバージョンが無ければエラー（終了コード 1）。次の cycle は、依頼のバージョンが今のバージョンと同じときだけ受け入れて、同じ cycle から Apply する。依頼のあとでバージョンがまた変わっていれば受け入れない（どちらも audit に残して依頼を消す）。人が受け入れた provider は、ineffective Apply の回数を数え直す（不変条件 13）。
+
+人の判断を書くサブコマンド（approve・reject・freeze・unfreeze・start・cancel・accept-version）は、ロックを取らずにファイルを書くだけ。それを効かせて audit に残すのは cycle。daemon は、その置き場への書き込みで次の cycle を始める。
 
 ### 5.5 起動フラグ
 
@@ -901,7 +905,7 @@ $ sakutei audit verify
 | `--once` | 1 cycle だけ回して終わる（`reconcile` のフラグで、既定 true） |
 | `--json` | 出力を JSON に |
 
-サブコマンド：`sakutei`（daemon。`sakutei --intent …` で起動）・`plan`・`reconcile`・`status`・`wake`・`freeze`/`unfreeze`・`approve`/`reject`/`approvals`・`start`/`cancel`・`accept-version`・`alloc release`・`audit verify`。このうち `status` と `accept-version` は未実装（§8.1）。
+サブコマンド：`sakutei`（daemon。`sakutei --intent …` で起動）・`plan`・`reconcile`・`status`・`wake`・`freeze`/`unfreeze`・`approve`/`reject`/`approvals`・`start`/`cancel`・`accept-version`・`alloc release`・`audit verify`。このうち `status` は未実装（§8.1）。
 
 one-shot 実行の終了コード（E-J14）：
 
@@ -911,7 +915,7 @@ one-shot 実行の終了コード（E-J14）：
 | 1 | 実行の誤り |
 | 2 | 読み込み時にエラーにした（reject） |
 | 3 | ずれか Unknown が残る（report・承認待ちを含む） |
-| 4 | halt した（budget・ineffective Apply の上限・急減。provider のバージョンの変化は未実装） |
+| 4 | halt した（budget・ineffective Apply の上限・急減・受け入れていない provider のバージョンで差分が出た） |
 
 ### 5.6 接続設定（config ファイル）
 
@@ -1063,7 +1067,7 @@ provider の作者は、自分の provider と fake の相手（またはモッ�
 | `providers:`・`external_owners:`・deletion_policy・IntentRanges・ConfigExcluder | まとめる | Range |
 | task-store・workflow-store・alloc-store・apply-check-state・freeze-state・daemon-status・cause-state・audit-log | まとめる | Record |
 | fencing-store・claim・gitdist・S2-free・DR モード・observe tier・BulkObserver | 捨てる | §1.3・§1.4 |
-| 原因タグ A〜E・last-seen | 縮める | 3 分類とバージョンでの停止（どちらも未実装、§8.1） |
+| 原因タグ A〜E・last-seen | 縮める | 3 分類（未実装、§8.1）とバージョンでの停止 |
 | allocator（authority・Lookup キャッシュ・cooldown・write_back の 3 方式） | 縮める | intent のファイル＋`Allocator.Pick` |
 | network_policy（pkg/netpolicy） | 外へ | Expand モジュール `netpolicy` |
 | compatibility | 外へ | Expand モジュール `compat` |
@@ -1103,7 +1107,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
-| provider のバージョンでの停止・`sakutei accept-version`・marks の `provider_versions` | §3.3・§3.6・§5.4・不変条件 23 | バージョンを記録も比較もしない |
 | 原因の 3 分類（宣言・外部入力・ずれ）・Expand の入力と出力のハッシュ・`--expect-revision`・audit の `cause`・`intent_revision` | §2.1 Phase 4・§3.8・§5.1 | 原因を付けない |
 | `status` サブコマンド | §2.1・§5.5 | daemon の `/status` だけ |
 | `policy_sets` と `--policy-set` | §3.6・§5.5 | intent の最上位の field として reject する |

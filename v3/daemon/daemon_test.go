@@ -111,11 +111,21 @@ func setup(t *testing.T) *env {
 	root := t.TempDir()
 	e := &env{root: root, intent: filepath.Join(root, "intent"), config: filepath.Join(root, "config.yaml"),
 		state: filepath.Join(root, "state.json"), record: filepath.Join(root, "record"), sink: &capture{}}
+	e.writeConfig(t, "fake/1")
+	write(t, filepath.Join(e.intent, "dns.yaml"), intentBody)
+	write(t, e.state, `{"dns/record/stray": {"availability": "present", "fields": {"value": "192.0.2.99"}}}`)
+	return e
+}
+
+// writeConfig は接続設定を書く。version は偽の provider の Schema のバージョン。
+func (e *env) writeConfig(t *testing.T, version string) {
+	t.Helper()
 	write(t, e.config, `providers:
   dns:
     module: fake
     settings:
       state: `+e.state+`
+      version: `+version+`
       kinds:
         record:
           fields:
@@ -124,9 +134,16 @@ sinks:
   cap:
     module: capture
 `)
-	write(t, filepath.Join(e.intent, "dns.yaml"), intentBody)
-	write(t, e.state, `{"dns/record/stray": {"availability": "present", "fields": {"value": "192.0.2.99"}}}`)
-	return e
+}
+
+// acceptVersion は sakutei accept-version を動かす（ロックを取らずに頼みを書くだけ）。
+func (e *env) acceptVersion(t *testing.T) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	if code := cli.Run(context.Background(), []string{"accept-version", "dns", "--record", e.record, "--as", "alice"}, &out, &errOut,
+		cli.WithClock(&clock{t: base})); code != cli.ExitOK {
+		t.Fatalf("accept-version exit=%d %s", code, errOut.String())
+	}
 }
 
 func (e *env) opts(clk *clock) []cli.Option {
@@ -140,6 +157,9 @@ func (e *env) opts(clk *clock) []cli.Option {
 func world(t *testing.T, e *env, i int) {
 	t.Helper()
 	switch i {
+	case 0: // 新しい Record：provider のバージョンを受け入れていないので、差分が出て止まる
+	case 1: // 人が受け入れる（不変条件 23）
+		e.acceptVersion(t)
 	case 2: // 手で変えられた（ずれ）
 		write(t, e.state, `{"dns/record/www": {"availability": "present", "fields": {"value": "192.0.2.66"}},
  "dns/record/api": {"availability": "present", "fields": {"value": "192.0.2.20"}}}`)
@@ -154,10 +174,18 @@ func world(t *testing.T, e *env, i int) {
 		write(t, e.state, `{"dns/record/www": {"availability": "present", "fields": {"value": "192.0.2.10"}},
  "dns/record/api": {"availability": "present", "fields": {"value": "192.0.2.1"}},
  "dns/record/new-stray": {"availability": "present", "fields": {"value": "192.0.2.7"}}}`)
+	case 8: // provider のバージョンが変わり、差分が出た（受け入れるまで Apply しない）
+		e.writeConfig(t, "fake/2")
+		write(t, e.state, `{"dns/record/www": {"availability": "present", "fields": {"value": "192.0.2.66"}},
+ "dns/record/api": {"availability": "present", "fields": {"value": "192.0.2.20"}}}`)
+	case 9: // 人が受け入れる
+		e.acceptVersion(t)
+	case 10: // また変わったが、差分が出ない（自動で受け入れる）
+		e.writeConfig(t, "fake/3")
 	}
 }
 
-const cycles = 8
+const cycles = 11
 
 // 不変条件 30（§8 の Stage 3）：one-shot 実行を並べた結果と daemon の結果が同じ。同じ現実の
 // 並びに対して、cycle ごとの結果・Record の全ファイル（marks・監査・通知の状態・outbox・
@@ -254,6 +282,14 @@ func TestOnceSequenceEqualsDaemon(t *testing.T) {
 		`"kind":"Waiting","type":"state","state":"firing","resource":"dns/record/api"`,
 		`"stuck":true`,
 		`"kind":"Unmanaged","type":"state","state":"resolved","resource":"dns/record/stray"`,
+		// provider のバージョン（不変条件 23）：新しい Record と変わった cycle は差分が出て止まり、
+		// 受け入れた cycle に解けて Apply する。
+		`"kind":"Halt","type":"state","state":"firing","scope":"provider dns","at":"2026-11-05T22:00:00Z"`,
+		`"kind":"Halt","type":"state","state":"resolved","scope":"provider dns","at":"2026-11-05T22:01:00Z"`,
+		`"kind":"Applied","type":"incident","resource":"dns/record/www","at":"2026-11-05T22:01:00Z"`,
+		`"kind":"Halt","type":"state","state":"firing","scope":"provider dns","at":"2026-11-05T22:08:00Z"`,
+		`"kind":"Halt","type":"state","state":"resolved","scope":"provider dns","at":"2026-11-05T22:09:00Z"`,
+		`"kind":"Applied","type":"incident","resource":"dns/record/www","at":"2026-11-05T22:09:00Z"`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("sink に %s が無い:\n%s", want, got)
@@ -265,6 +301,26 @@ func TestOnceSequenceEqualsDaemon(t *testing.T) {
 	}
 	if _, err := record.Verify(a.record); err != nil {
 		t.Errorf("audit のハッシュチェーン: %v", err)
+	}
+	if strings.Contains(got, `"kind":"Applied","type":"incident","resource":"dns/record/www","at":"2026-11-05T22:08:00Z"`) {
+		t.Errorf("バージョンが変わった cycle に Apply した:\n%s", got)
+	}
+	audit := ""
+	for name, data := range ra {
+		if strings.HasPrefix(name, "audit/") {
+			audit += data
+		}
+	}
+	for _, want := range []string{`"kind":"version.accept","result":"ok","by":"alice","provider":"dns","version":"fake/1"`,
+		`"kind":"version.accept","result":"ok","by":"alice","provider":"dns","version":"fake/2"`,
+		`"kind":"version.accept","result":"ok","reason":"差分が出なかった","provider":"dns","version":"fake/3"`} {
+		if !strings.Contains(audit, want) {
+			t.Errorf("audit に %s が無い:\n%s", want, audit)
+		}
+	}
+	m, err := record.ReadMarks(a.record)
+	if err != nil || m.ProviderVersions["dns"] != (record.VersionMark{Version: "fake/3"}) {
+		t.Errorf("marks の provider_versions: %+v %v", m.ProviderVersions, err)
 	}
 }
 

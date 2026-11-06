@@ -33,6 +33,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 )
 
 // planDoc は plan --json の要るところ。
@@ -102,6 +104,10 @@ func (l *lab) cli(t *testing.T, cfg string, args ...string) (string, int) {
 	full := append([]string{}, args...)
 	if args[0] == "plan" || args[0] == "reconcile" {
 		full = append(full, "--intent", filepath.Join(l.dir, "intent"), "--config", cfg)
+		testrecord.AcceptVersionsWith(t, filepath.Join(l.dir, "record"), func() ([]byte, bool) {
+			out, err := exec.Command(l.bin, "plan", "--intent", filepath.Join(l.dir, "intent"), "--config", cfg, "--json").Output()
+			return out, err == nil
+		})
 	}
 	full = append(full, "--record", filepath.Join(l.dir, "record"))
 	out, err := exec.Command(l.bin, full...).CombinedOutput()

@@ -39,6 +39,7 @@ import (
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/nftables"
 )
 
@@ -158,6 +159,7 @@ func (l *lab) reconcile() (plan.Result, int, string) {
 		return core.TriFalse, "127.0.0.1:2222 に新しい接続で届かない"
 	}
 	opts := []cli.Option{cli.WithModule("nftables", nftables.Module), cli.WithCheck("reach", reach)}
+	testrecord.AcceptVersions(l.t, filepath.Join(l.work, "intent"), filepath.Join(l.work, "config.yaml"), l.record, opts...)
 	code := cli.Run(context.Background(), []string{"reconcile", "--intent", filepath.Join(l.work, "intent"),
 		"--config", filepath.Join(l.work, "config.yaml"), "--record", l.record, "--json"}, &stdout, &stderr, opts...)
 	var r plan.Result

@@ -537,7 +537,7 @@ func TestPlanDoesNotAdvanceProcedures(t *testing.T) {
 	h.in.Procedures = []core.Procedure{upgrade()}
 	h.p.Set(sw, present(core.Fields{"value": "v1"}))
 	h.p.SetOp("rec", "upgrade", core.OpSpec{}, core.Fields{"value": "v2"})
-	r := cycle.Plan(context.Background(), h.in, h.rec.Dir(), record.Marks{}, "")
+	r := cycle.Plan(context.Background(), h.in, h.rec.Dir(), record.Marks{ProviderVersions: accepted}, "")
 	if s := runOf(r, "up"); s.State != "start" || !strings.Contains(s.Waiting, "起こす") {
 		t.Fatalf("plan: %+v", s)
 	}

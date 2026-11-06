@@ -23,6 +23,7 @@ import (
 	"testing"
 
 	"github.com/tjst-t/sakutei/v3/cli"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 )
 
 // TestNetworkPolicyToNFTables は network_policy: を go:netpolicy で nftables の base
@@ -59,6 +60,7 @@ network_policy:
 		return code, out.String() + errOut.String()
 	}
 	common := []string{"--intent", filepath.Join(w, "intent"), "--config", filepath.Join(w, "config.yaml")}
+	testrecord.AcceptVersions(t, filepath.Join(w, "intent"), filepath.Join(w, "config.yaml"), filepath.Join(w, "record"), Options()...)
 	if code, out := run(append([]string{"reconcile", "--record", filepath.Join(w, "record")}, common...)...); code != 0 {
 		t.Fatalf("reconcile: %d\n%s", code, out)
 	}

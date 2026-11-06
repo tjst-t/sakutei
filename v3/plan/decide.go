@@ -62,6 +62,9 @@ type Input struct {
 	Incomplete map[string]string
 	// LaneUsed はこの cycle の前の wave で allow に入れて Apply した数（Policy ごと、E-J2）。
 	LaneUsed map[string]int
+	// VersionHold はバージョンをまだ受け入れていない provider → 理由。その provider の
+	// 変更を report にする（E-J12・N-S1・N-P3・不変条件 23）。
+	VersionHold map[string]string
 }
 
 // Strip は Procedure が受け持つ field を宣言から外す（収束が比べて Apply するのは残りだけ、
@@ -263,6 +266,8 @@ func Decide(ctx context.Context, in Input) Result {
 			c.Action, c.Blocked = ActReport, fmt.Sprintf("policy %s の window の外", strings.Join(closed, "・"))
 		case in.ReportOnly != "":
 			c.Action, c.Blocked = ActReport, in.ReportOnly
+		case in.VersionHold[c.ID.Provider()] != "":
+			c.Action, c.Blocked = ActReport, in.VersionHold[c.ID.Provider()]
 		default:
 			// ineffective Apply が上限に達したものは Apply しない（不変条件 14、E-J6・E-K10）。
 			// 宣言を直せば数え直す。

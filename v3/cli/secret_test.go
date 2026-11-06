@@ -64,6 +64,7 @@ func (v *flakyVault) Resolve(_ context.Context, _ string, gen string) (string, e
 func TestSecretBackendDown(t *testing.T) {
 	root := t.TempDir()
 	intent, cfg, state, rec := filepath.Join(root, "intent"), filepath.Join(root, "config.yaml"), filepath.Join(root, "state.json"), filepath.Join(root, "record")
+	acceptVersions(t, rec, "db")
 	write(t, cfg, `providers:
   db:
     module: fake

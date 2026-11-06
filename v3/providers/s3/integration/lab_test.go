@@ -47,6 +47,7 @@ import (
 
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/s3"
 )
 
@@ -445,6 +446,8 @@ func (w ws) intent(t *testing.T, ranges []rangeDecl, rs ...resource) {
 // run は v3 の CLI を回す（plan・reconcile は --json の結果を読む）。
 func (w ws) run(t *testing.T, verb string) (plan.Result, int, string) {
 	t.Helper()
+	testrecord.AcceptVersions(t, filepath.Join(w.dir, "intent"), filepath.Join(w.dir, "config.yaml"), filepath.Join(w.dir, "record"),
+		cli.WithModule("s3", s3.Module))
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(context.Background(), []string{verb, "--intent", filepath.Join(w.dir, "intent"),
 		"--config", filepath.Join(w.dir, "config.yaml"), "--record", filepath.Join(w.dir, "record"), "--json"},

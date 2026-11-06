@@ -37,6 +37,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 )
 
 // トポロジ（topology.clab.yml）と揃える値。
@@ -429,6 +431,7 @@ func sakutei(t *testing.T, args ...string) (string, int) {
 	case "plan":
 		args = append(args, "--intent", intentDir(), "--config", lab.config)
 	case "reconcile":
+		acceptVersions(t)
 		args = append(args, "--intent", intentDir(), "--config", lab.config, "--record", recordDir())
 	default:
 		args = append(args, "--record", recordDir())
@@ -475,9 +478,20 @@ func (l *lockedBuffer) String() string {
 	return l.b.String()
 }
 
+// acceptVersions は、新しい Record に provider の今のバージョンを受け入れた marks を置く
+// （最初の cycle から Apply する。コアの不変条件 23）。
+func acceptVersions(t *testing.T) {
+	t.Helper()
+	testrecord.AcceptVersionsWith(t, recordDir(), func() ([]byte, bool) {
+		out, err := exec.Command(lab.bin, "plan", "--intent", intentDir(), "--config", lab.config, "--json").Output()
+		return out, err == nil
+	})
+}
+
 // startDaemon は daemon の sakutei を起こす。テストの終わりに必ず止める。
 func startDaemon(t *testing.T) func() {
 	t.Helper()
+	acceptVersions(t)
 	out := &lockedBuffer{}
 	cmd := exec.Command(lab.bin, "--intent", intentDir(), "--config", lab.config, "--record", recordDir())
 	cmd.Stdout, cmd.Stderr = out, out

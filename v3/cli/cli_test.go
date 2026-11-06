@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -79,9 +80,20 @@ resources:
 `)
 	// Stage 2 から使う Record の形のファイルを置いておき、plan が触らないことを確認する。
 	write(t, filepath.Join(e.record, "format"), "1\n")
-	write(t, filepath.Join(e.record, "marks.json"), `{"cycle": 1}`+"\n")
+	write(t, filepath.Join(e.record, "marks.json"), `{"cycle": 1, "provider_versions": {"dns": {"version": "fake/1"}}}`+"\n")
 	write(t, filepath.Join(e.record, "audit", "000001.jsonl"), `{"seq": 1}`+"\n")
 	return e
+}
+
+// acceptVersions は、provider のバージョン（偽の provider の既定 fake/1）を受け入れた
+// marks を置く。バージョンの受け入れを待たずに最初の cycle から Apply する（不変条件 23）。
+func acceptVersions(t *testing.T, recd string, providers ...string) {
+	t.Helper()
+	var parts []string
+	for _, p := range providers {
+		parts = append(parts, fmt.Sprintf("%q: {\"version\": \"fake/1\"}", p))
+	}
+	write(t, filepath.Join(recd, "marks.json"), `{"provider_versions": {`+strings.Join(parts, ", ")+`}}`+"\n")
 }
 
 func write(t *testing.T, path, body string) {
@@ -281,6 +293,7 @@ func TestReconcileOnce(t *testing.T) {
 	if err := os.RemoveAll(e.record); err != nil {
 		t.Fatal(err)
 	}
+	acceptVersions(t, e.record, "dns")
 	code, out, errOut := runCLI("reconcile", "--intent", e.intent, "--config", e.config, "--record", e.record)
 	if code != cli.ExitRemaining {
 		t.Fatalf("1 cycle 目 exit=%d stderr=%s\n%s", code, errOut, out)

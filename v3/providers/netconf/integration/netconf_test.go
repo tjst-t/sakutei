@@ -50,6 +50,7 @@ import (
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/netconf"
 )
 
@@ -373,10 +374,12 @@ func run(t *testing.T, verb, intentDir, cfg string) (plan.Result, int, string) {
 		}
 		return core.TriFalse, "管理の経路に届かない（テストが閉じた）"
 	}
+	opts := []cli.Option{cli.WithModule("netconf", netconf.Module), cli.WithCheck("path", check)}
+	rec := filepath.Join(lab.dir, "record-"+filepath.Base(intentDir))
+	testrecord.AcceptVersions(t, intentDir, cfg, rec, opts...)
 	var stdout, stderr bytes.Buffer
-	code := cli.Run(context.Background(), []string{verb, "--intent", intentDir, "--config", cfg,
-		"--record", filepath.Join(lab.dir, "record-"+filepath.Base(intentDir)), "--json"},
-		&stdout, &stderr, cli.WithModule("netconf", netconf.Module), cli.WithCheck("path", check))
+	code := cli.Run(context.Background(), []string{verb, "--intent", intentDir, "--config", cfg, "--record", rec, "--json"},
+		&stdout, &stderr, opts...)
 	var r plan.Result
 	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
 		t.Fatalf("%s の出力を読めない: %v\n%s\n%s", verb, err, stdout.String(), stderr.String())

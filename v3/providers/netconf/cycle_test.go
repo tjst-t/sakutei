@@ -34,6 +34,7 @@ import (
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/netconf"
 	"github.com/tjst-t/sakutei/v3/providers/netconf/netconffake"
 )
@@ -92,10 +93,12 @@ func (l *cycleLab) reconcile() (plan.Result, int, string) {
 		}
 		return core.TriFalse, "管理の経路に届かない"
 	}
+	opts := []cli.Option{cli.WithModule("netconf", module), cli.WithCheck("mgmt", check)}
+	rec := filepath.Join(l.dir, "record")
+	testrecord.AcceptVersions(l.t, filepath.Join(l.dir, "intent"), filepath.Join(l.dir, "config.yaml"), rec, opts...)
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(context.Background(), []string{"reconcile", "--intent", filepath.Join(l.dir, "intent"),
-		"--config", filepath.Join(l.dir, "config.yaml"), "--record", filepath.Join(l.dir, "record"), "--json"},
-		&stdout, &stderr, cli.WithModule("netconf", module), cli.WithCheck("mgmt", check))
+		"--config", filepath.Join(l.dir, "config.yaml"), "--record", rec, "--json"}, &stdout, &stderr, opts...)
 	var r plan.Result
 	if err := json.Unmarshal(stdout.Bytes(), &r); err != nil {
 		l.t.Fatalf("出力を読めない: %v\n%s\n%s", err, stdout.String(), stderr.String())

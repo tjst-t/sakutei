@@ -36,6 +36,7 @@ import (
 
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/postgresql"
 )
 
@@ -300,9 +301,10 @@ func config(t *testing.T, name, observe, write string, verify bool) string {
 // run は v3 の CLI を実行する。出力に secret の値・検証値が出ればテストを失敗させる（E-G2）。
 func run(t *testing.T, verb, intentDir, cfg string) (plan.Result, int, string) {
 	t.Helper()
+	rec := filepath.Join(lab.dir, "record-"+filepath.Base(cfg))
+	testrecord.AcceptVersions(t, intentDir, cfg, rec, cli.WithModule("postgresql", postgresql.Module))
 	var stdout, stderr bytes.Buffer
-	code := cli.Run(context.Background(), []string{verb, "--intent", intentDir, "--config", cfg,
-		"--record", filepath.Join(lab.dir, "record-"+filepath.Base(cfg)), "--json"},
+	code := cli.Run(context.Background(), []string{verb, "--intent", intentDir, "--config", cfg, "--record", rec, "--json"},
 		&stdout, &stderr, cli.WithModule("postgresql", postgresql.Module))
 	all := stdout.String() + stderr.String()
 	for _, s := range []string{adminPW, appPW, appPW2, roPW, "SCRAM-SHA-256$"} {

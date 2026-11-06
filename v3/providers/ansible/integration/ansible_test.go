@@ -31,6 +31,7 @@ import (
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/plan"
 	"github.com/tjst-t/sakutei/v3/providers/ansible"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 )
 
 // wantCore は make integration-v3-ansible が venv に入れる ansible-core のバージョン
@@ -178,6 +179,7 @@ func intent(t *testing.T, body string) string {
 // run は v3 の CLI を 1 回動かし、JSON の結果と終了コードを返す。
 func run(t *testing.T, verb, intentDir string) (plan.Result, int, string) {
 	t.Helper()
+	testrecord.AcceptVersions(t, intentDir, lab.config, filepath.Join(lab.dir, "record"), cli.WithModule("ansible", ansible.Module))
 	var stdout, stderr bytes.Buffer
 	code := cli.Run(context.Background(), []string{verb, "--intent", intentDir, "--config", lab.config,
 		"--record", filepath.Join(lab.dir, "record"), "--json"},

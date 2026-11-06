@@ -99,6 +99,18 @@ type Marks struct {
 	// Lanes は allow の Policy ごとの使用量と、宣言を初めて見た時刻（cooling-off の
 	// 時計、E-J2・N-J2）。allow の枠は実行の直前に使い、失敗しても戻さない。
 	Lanes map[string]LaneMark `json:"lanes,omitempty"`
+	// ProviderVersions は provider ごとの、受け入れた Schema のバージョンと受け入れを待つ
+	// バージョン（E-J12・N-S1・N-P3・不変条件 23）。無い provider はまだ受け入れていない
+	// （Record を失ったときも受け入れを待つ側に寄る、§5.1）。
+	ProviderVersions map[string]VersionMark `json:"provider_versions,omitempty"`
+}
+
+// VersionMark は provider 1 つのバージョンの marks。Pending は今のバージョンが Version と
+// 違い、まだ受け入れていないときだけ置く。Since は Pending を初めて見た時刻。
+type VersionMark struct {
+	Version string    `json:"version,omitempty"`
+	Pending string    `json:"pending,omitempty"`
+	Since   time.Time `json:"since,omitempty"`
 }
 
 // LaneMark は allow 1 つの marks。Fingerprint（select・kind・window）が変われば別の宣言

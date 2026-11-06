@@ -27,11 +27,12 @@ import (
 
 	"github.com/tjst-t/sakutei/v3/approval"
 	"github.com/tjst-t/sakutei/v3/core"
+	"github.com/tjst-t/sakutei/v3/cycle"
 	"github.com/tjst-t/sakutei/v3/record"
 )
 
 // 人の判断を Record に書くサブコマンド（§5.4）：approve・reject・approvals・
-// freeze・unfreeze・start・cancel。どれもロックを取らず、1 件 1 ファイルを書く
+// freeze・unfreeze・start・cancel・accept-version。どれもロックを取らず、1 件 1 ファイルを書く
 // だけ。集計・反映・監査への記録は cycle がする（daemon は書き込みで wake する、§2.2）。
 
 type humanFlags struct {
@@ -370,5 +371,43 @@ func runCancel(args []string, stdout, stderr io.Writer, o *options) int {
 		return ExitError
 	}
 	fmt.Fprintf(stdout, "%s の取り消しを依頼した。取り消すのは次の cycle\n", pos[0])
+	return ExitOK
+}
+
+// runAcceptVersion は provider の新しいバージョンを受け入れる依頼を書く（E-J12・N-S1・N-P3・
+// 不変条件 23）。受け入れるのは、前の cycle が marks に置いた受け入れを待つバージョン。
+// cycle の間にバージョンがまた変わっていれば、cycle は受け入れない。
+func runAcceptVersion(args []string, stdout, stderr io.Writer, o *options) int {
+	h := newHumanFlags("accept-version", stderr)
+	reason := h.fs.String("reason", "", "理由")
+	pos, ok := h.parse("accept-version", args, 1, stderr)
+	if !ok {
+		return ExitError
+	}
+	who, ok := h.who("accept-version", stderr)
+	if !ok {
+		return ExitError
+	}
+	name := pos[0]
+	marks, err := record.ReadMarks(*h.recd)
+	if err != nil {
+		fmt.Fprintf(stderr, "sakutei accept-version: %v\n", err)
+		return ExitError
+	}
+	m := marks.ProviderVersions[name]
+	if m.Pending == "" {
+		fmt.Fprintf(stderr, "sakutei accept-version: provider %s に受け入れを待つバージョンが無い（前の cycle の marks。sakutei plan で確かめる）\n", name)
+		return ExitError
+	}
+	if _, err := record.WriteCommand(*h.recd, record.Command{Kind: cycle.CommandAcceptVersion, Provider: name, Version: m.Pending,
+		By: who, Reason: *reason, At: o.clock.Now()}); err != nil {
+		fmt.Fprintf(stderr, "sakutei accept-version: %v\n", err)
+		return ExitError
+	}
+	if m.Version == "" {
+		fmt.Fprintf(stdout, "provider %s のバージョン %s（前に受け入れたものが無い）の受け入れを依頼した。受け入れるのは次の cycle\n", name, m.Pending)
+	} else {
+		fmt.Fprintf(stdout, "provider %s のバージョン %s → %s の受け入れを依頼した。受け入れるのは次の cycle\n", name, m.Version, m.Pending)
+	}
 	return ExitOK
 }

@@ -32,6 +32,7 @@ import (
 
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/events"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/sinks/metrics"
 )
 
@@ -149,6 +150,7 @@ resources:
 			"--record", filepath.Join(w, "record")}, &out, &errOut, Options()...)
 		return code, out.String() + errOut.String()
 	}
+	testrecord.AcceptVersions(t, filepath.Join(w, "intent"), filepath.Join(w, "config.yaml"), filepath.Join(w, "record"), Options()...)
 	start := time.Now()
 	code, out := run()
 	if code != cli.ExitOK || time.Since(start) > 10*time.Second {

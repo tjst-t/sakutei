@@ -48,7 +48,7 @@ const (
 	ExitRemaining = 3 // ずれか Unknown が残る（report・待ちを含む）
 	// ExitHalted は halt した（plan.Result.Halted。budget・List の急減・ineffective
 	// Apply の上限・two-phase Apply の取り消し・on_unknown: block・承認の拒否・
-	// Procedure の halt）。
+	// Procedure の halt・受け入れていない provider のバージョンで差分が出た）。
 	ExitHalted = 4
 )
 
@@ -65,6 +65,7 @@ const usage = `使い方:
   sakutei unfreeze  <名前> --record <dir> --reason … [--as <名前>]
   sakutei start     <procedure> --record <dir> [--target <名前>] [--reason …] [--as <名前>]
   sakutei cancel    <run-id> --record <dir> --reason … [--as <名前>]
+  sakutei accept-version <provider> --record <dir> [--reason …] [--as <名前>]
   sakutei alloc release <pool> <value> --intent <dir> --record <dir> --reason … [--as <名前>]`
 
 // Option は Main に組み込むもの。
@@ -182,6 +183,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts ...O
 		return runStart(args[1:], stdout, stderr, o)
 	case "cancel":
 		return runCancel(args[1:], stdout, stderr, o)
+	case "accept-version":
+		return runAcceptVersion(args[1:], stdout, stderr, o)
 	case "alloc":
 		if len(args) < 2 || args[1] != "release" {
 			fmt.Fprintln(stderr, "sakutei alloc: サブコマンドには release を指定する")
@@ -189,7 +192,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts ...O
 		}
 		return runAllocRelease(ctx, args[2:], stdout, stderr, o)
 	default:
-		fmt.Fprintf(stderr, "sakutei: 不明なサブコマンド %q（使えるもの: plan, reconcile, wake, audit verify, approve, reject, approvals, freeze, unfreeze, start, cancel, alloc release。daemon は sakutei --intent …）\n", args[0])
+		fmt.Fprintf(stderr, "sakutei: 不明なサブコマンド %q（使えるもの: plan, reconcile, wake, audit verify, approve, reject, approvals, freeze, unfreeze, start, cancel, accept-version, alloc release。daemon は sakutei --intent …）\n", args[0])
 		return ExitError
 	}
 }

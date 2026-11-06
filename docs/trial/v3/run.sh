@@ -25,18 +25,23 @@ ONE="--intent intent --config config.yaml --record record"
 
 step "1. plan（何が変わるかを見るだけ。ファイルは書き換えない）"
 cp example.com.zone zone.before
-$S plan --intent intent --config config.yaml || true
+$S plan $ONE || true
 cmp -s example.com.zone zone.before && echo "→ plan はゾーンファイルを書き換えていない"
 
 step "2. reconcile（1 周だけ収束させる）"
+# 新しい Record は provider のバージョンを受け入れていないので、差分が出た最初の
+# reconcile は Apply せずに止まる（終了コード 4）。受け入れてから reconcile する。
+$S reconcile $ONE || echo "→ 終了コード $?（provider のバージョンの受け入れを待つ）"
+$S accept-version dns --record record --as trial-user
+$S accept-version fw --record record --as trial-user
 $S reconcile $ONE
 echo "--- ゾーンファイル"; cat example.com.zone
 echo "--- ruleset"; cat firewall.rules
-$S plan --intent intent --config config.yaml | head -1
+$S plan $ONE | head -1
 
 step "3. 手でずらす → plan で見える → reconcile で戻る"
 sed -i 's/192.0.2.30/198.51.100.99/' example.com.zone
-$S plan --intent intent --config config.yaml || true
+$S plan $ONE || true
 $S reconcile $ONE
 grep 'api' example.com.zone
 

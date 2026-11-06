@@ -56,6 +56,7 @@ import (
 	"github.com/tjst-t/sakutei/v3/cli"
 	"github.com/tjst-t/sakutei/v3/daemon"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/providers/internal/testrecord"
 	"github.com/tjst-t/sakutei/v3/providers/sqlmigrate"
 )
 
@@ -325,6 +326,7 @@ func sakutei(t *testing.T, verb, record string) (plan.Result, int, string) {
 	t.Helper()
 	args := []string{verb, "--intent", lab.intent, "--config", lab.config, "--json"}
 	if record != "" {
+		testrecord.AcceptVersions(t, lab.intent, lab.config, record, cli.WithModule("sqlmigrate", sqlmigrate.Module))
 		args = append(args, "--record", record)
 	}
 	var stdout, stderr bytes.Buffer
@@ -427,6 +429,7 @@ func startDaemon(t *testing.T, record string) *daemonRun {
 			}
 		}
 	}
+	testrecord.AcceptVersions(t, lab.intent, lab.config, record, cli.WithModule("sqlmigrate", sqlmigrate.Module))
 	go func() {
 		defer close(d.done)
 		var stdout, stderr bytes.Buffer

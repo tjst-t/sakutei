@@ -42,7 +42,7 @@ type Entry struct {
 	Seq      uint64    `json:"seq"`
 	Prev     string    `json:"prev"`
 	At       time.Time `json:"at"`
-	Kind     string    `json:"kind"` // resource.apply・resource.delete・resource.prune・approval.*・freeze.*・procedure.*
+	Kind     string    `json:"kind"` // resource.apply・resource.delete・resource.prune・approval.*・freeze.*・procedure.*・version.accept
 	Resource string    `json:"resource,omitempty"`
 	Fields   []string  `json:"fields,omitempty"`
 	Result   string    `json:"result,omitempty"` // ok・error・refused
@@ -61,6 +61,9 @@ type Entry struct {
 	// 番号で、secret ではない。
 	Pool  string `json:"pool,omitempty"`
 	Value *int64 `json:"value,omitempty"`
+	// provider のバージョンの受け入れ（version.accept、不変条件 23）。
+	Provider string `json:"provider,omitempty"`
+	Version  string `json:"version,omitempty"`
 }
 
 // Audit は audit のハッシュチェーンへの追記。
