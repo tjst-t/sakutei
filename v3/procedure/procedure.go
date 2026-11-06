@@ -670,7 +670,8 @@ func (x *run) write(ctx context.Context, s core.Step) bool {
 			x.st.Waiting = fmt.Sprintf("step %s の %s が %s（%s）", s.Name, target, c.Op, c.Note)
 			return false
 		}
-		destructive = c.Op == plan.Delete || c.Replace
+		// Schema が壊すとした field の変更も壊す変更に数える（§3.3、不変条件 9）。
+		destructive = c.Op == plan.Delete || c.Replace || len(plan.DestructiveFields(c, ks)) > 0
 		x.st.Waiting = fmt.Sprintf("Apply する: %s %s", c.Op, target)
 		if e.in.Exec == nil {
 			return false

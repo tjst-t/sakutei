@@ -168,6 +168,7 @@ func Decide(ctx context.Context, in Input) Result {
 			}
 		}
 		c.Destructive = c.Op == Delete || (c.Op == Update && c.Replace)
+		markDestructiveFields(&c, ks)
 		classify(&c, r, in.Readers[r.ID.Provider()])
 		c.labels = r.Labels
 		c.DesiredHash = DesiredHash(r)
@@ -286,6 +287,50 @@ func Decide(ctx context.Context, in Input) Result {
 	sort.SliceStable(out.Changes, func(i, j int) bool { return out.Changes[i].Resource < out.Changes[j].Resource })
 	return out
 }
+
+// DestructiveFields は変更 c で Schema が壊すとした field（FieldSpec.Destructive、
+// §3.3）。作るときは宣言した field、変えるときは値が変わる field、消すときは観測に
+// ある field を見る。
+func DestructiveFields(c Change, ks core.KindSchema) []string {
+	var out []string
+	switch c.Op {
+	case Create, Update:
+		on := core.DestructiveOnCreate
+		if c.Op == Update {
+			on = core.DestructiveOnUpdate
+		}
+		for _, f := range c.Fields {
+			if ks.Fields[f.Name].Destructive.Has(on) && (c.Op == Update || f.Desired != nil) {
+				out = append(out, f.Name)
+			}
+		}
+	case Delete, Prune:
+		if c.Current.Availability != core.Present {
+			return nil
+		}
+		for k, v := range c.Current.Fields {
+			if ks.Fields[k].Destructive.Has(core.DestructiveOnDelete) && v != nil {
+				out = append(out, k)
+			}
+		}
+		sort.Strings(out)
+	}
+	return out
+}
+
+// markDestructiveFields は Schema が壊すとした field の変更を、budget の壊す変更に
+// 数える（不変条件 9、§3.3、E-C1）。承認は ensure: absent と同じく、該当する Policy
+// に approval があるときだけ求める（強制で求めるのは Classifier の NeedsApproval）。
+func markDestructiveFields(c *Change, ks core.KindSchema) {
+	fs := DestructiveFields(*c, ks)
+	if len(fs) == 0 {
+		return
+	}
+	c.Destructive = true
+	c.Classified = append(c.Classified, fmt.Sprintf("破壊的な field %s を%s（Schema の FieldSpec.Destructive）", strings.Join(fs, "・"), destructiveVerb[c.Op]))
+}
+
+var destructiveVerb = map[Op]string{Create: "宣言して作る", Update: "変える", Delete: "持つものを消す", Prune: "持つものを消す"}
 
 // classify は provider の Classifier に作る・変える変更の性質を聞く（§3.3、
 // E-C2・E-B6・E-C1）。壊す変更は budget の壊す変更に数え（不変条件 9）、承認が要る
@@ -610,6 +655,7 @@ func pruneChange(id core.ID, rg core.Range, st RangeStatus, r core.Reader, o cor
 		c.Op, c.Note = Unmanaged, "中身を失う type は宣言に無くても消さない"
 	default:
 		c.Op, c.Destructive = Prune, true
+		markDestructiveFields(&c, ks)
 		switch {
 		case st.Baseline == nil:
 			c.Action, c.Blocked = ActHold, "前の cycle の List の件数が無い（最初の cycle）ので消さない"

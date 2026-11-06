@@ -229,6 +229,52 @@ type FieldSpec struct {
 	// ように等しさで比べられないもの。observed は観測に field が無ければ nil。
 	// nil なら Type の比べ方（Equal）。
 	Match func(desired, observed any) bool
+	// Destructive はこの field が壊す変更になる操作（§3.3、E-C1・E-A1・N-D8・
+	// N-G10・N-C4）。当たる変更は budget の壊す変更に数える（不変条件 9）。承認は
+	// ensure: absent と同じく、当たる Policy の approval に従う。状況で決まるもの・
+	// 強制で承認を求めるものは Classifier で言う。0 は壊さない。
+	Destructive DestructiveOn
+}
+
+// DestructiveOn は field が壊す変更になる操作の組（FieldSpec.Destructive）。
+type DestructiveOn uint8
+
+const (
+	// DestructiveOnCreate は field を宣言した Resource を作る変更。
+	DestructiveOnCreate DestructiveOn = 1 << iota
+	// DestructiveOnUpdate は field の値を変える変更（観測に無い field を足すのを含む）。
+	DestructiveOnUpdate
+	// DestructiveOnDelete は観測に field がある Resource を消す変更（ensure: absent・
+	// prune）。
+	DestructiveOnDelete
+)
+
+var destructiveOnNames = []struct {
+	on   DestructiveOn
+	name string
+}{{DestructiveOnCreate, "create"}, {DestructiveOnUpdate, "update"}, {DestructiveOnDelete, "delete"}}
+
+// Has は on のどれかを含むか。
+func (d DestructiveOn) Has(on DestructiveOn) bool { return d&on != 0 }
+
+func (d DestructiveOn) String() string {
+	var names []string
+	for _, n := range destructiveOnNames {
+		if d.Has(n.on) {
+			names = append(names, n.name)
+		}
+	}
+	return strings.Join(names, ",")
+}
+
+// ParseDestructiveOn は操作の名前（create・update・delete）を DestructiveOn にする。
+func ParseDestructiveOn(s string) (DestructiveOn, bool) {
+	for _, n := range destructiveOnNames {
+		if n.name == s {
+			return n.on, true
+		}
+	}
+	return 0, false
 }
 
 // KindSchema は kind ごとの field。

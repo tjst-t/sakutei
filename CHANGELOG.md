@@ -7,6 +7,7 @@ Sakutei のリリースごとの変更点。`#nn` は Backlog の項目番号。
 ### 追加
 
 - **dnszone の `soa_serial: keep`**（#242）：record の field `soa_serial` に `bump`（既定。今までどおり、書き換えた Apply・Delete で SOA のシリアルを上げる）と `keep`（上げない。シリアルの採番を別のツールや人に任せるゾーン向け）を書けるようにした。観測せず Diff の対象にしない。知らない値は読み込みで断る。宣言の無いレコードを prune で消すときは上げる。`sakutei-migrate` は v2 の `soa_serial: keep`（provider の設定・`--zone-soa-serial keep`）を全部の dnszone の宣言の `soa_serial: keep` にする。設計書 §7.1 を実装に合わせ、§8.1 の表から外した。
+- **field ごとの破壊的な変更の印 `FieldSpec.Destructive`**（#235）：Schema の field に、破壊的な変更になる操作（`DestructiveOnCreate`・`DestructiveOnUpdate`・`DestructiveOnDelete`）を書けるようにした。当たる変更は `ensure: absent` と同じく budget の破壊的な変更に数え、承認は該当する Policy の approval に従う（Policy によらず承認を求めるのは `Classifier` のまま）。`Classifier` があれば、その分類と合わせる。Procedure の step `apply` でも budget の破壊的な変更に数える。偽の provider の設定に `destructive: [create, update, delete]` を、契約テストに観測だけの type との矛盾の検査を足した。設計書 §3.3。
 
 ### 削除
 

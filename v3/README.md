@@ -465,6 +465,14 @@ provider `redfish`・`metrics-probe` は `providers/` にある（README に接�
 - 承認が要る変更は、承認が揃うまで Apply しない。当てはまる Policy に approval が無ければ、申請者以外の 1 人の承認をリクエストする（`sakutei approve` で揃える）。
 - 理由は plan の `provider:` の行と、JSON の `classified`・`needs_approval` に出る。
 
+`FieldSpec.Destructive`（§3.3、E-C1・N-G10。Stage 9 のあとに足した）：
+
+- field ごとに、破壊的な変更になる操作を `DestructiveOnCreate`・`DestructiveOnUpdate`・`DestructiveOnDelete` の組で書く。
+- create はその field を宣言した Resource を作るとき、update はその field の値が変わるとき（観測に無い field を足すのを含む）、delete は観測にその field がある Resource を消すとき（`ensure: absent` と prune）に当たる。
+- 当たる変更は `ensure: absent` の削除と同じに扱う：budget の破壊的な変更に数える。承認は該当する Policy の approval に従う（approval が無ければ承認なしで進む）。Policy によらず承認を求めるのは `Classifier` の `NeedsApproval` だけ。理由は `classified` に出る。`Classifier` があれば、その分類と合わせる（どちらかが言えば破壊的）。
+- Procedure の step `apply` でも、budget の破壊的な変更に数える（承認は Procedure の `gate` で取る）。
+- 偽の provider の設定では、field に `destructive: [create, update, delete]` を書く。契約テストは、観測だけの type の field に書いたものを矛盾として落とす。
+
 provider：
 
 - `proxmox`：type `vm`・`fw-rules`、観測だけの `volume`・`fw-rule`。network policy の実現先 `proxmox-fw`。

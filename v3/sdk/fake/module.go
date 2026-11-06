@@ -36,6 +36,7 @@ import (
 //	      fields:
 //	        value: string
 //	        zone: {type: string, identity: true}
+//	        mode: {type: string, destructive: [update]}   # 壊す変更になる操作（create・update・delete）
 //	      ops:                       # 一回きりの操作（Invoker、E-A2）
 //	        upgrade: {destructive: false, set: {version: "2"}}   # 送ると対象に置く field
 //
@@ -193,8 +194,21 @@ func fieldSpec(v any) (core.FieldSpec, error) {
 					return spec, fmt.Errorf("identity に true か false を書く")
 				}
 				spec.Identity = b
+			case "destructive":
+				list, isList := m[k].([]any)
+				if !isList {
+					return spec, fmt.Errorf("destructive に create・update・delete のリストを書く")
+				}
+				for _, e := range list {
+					name, _ := e.(string)
+					on, known := core.ParseDestructiveOn(name)
+					if !known {
+						return spec, fmt.Errorf("destructive に create・update・delete のリストを書く（%v は知らない）", e)
+					}
+					spec.Destructive |= on
+				}
 			default:
-				return spec, fmt.Errorf("不明な field %q（使える field: type, identity）", k)
+				return spec, fmt.Errorf("不明な field %q（使える field: type, identity, destructive）", k)
 			}
 		}
 	}

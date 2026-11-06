@@ -259,7 +259,7 @@ type Schema struct {
     Kinds   map[string]KindSchema
 }
 type KindSchema struct {
-    Fields      map[string]FieldSpec // {Type; Identity bool; Digest bool; Match func(desired, observed) bool}
+    Fields      map[string]FieldSpec // {Type; Identity bool; Digest bool; Match func(desired, observed) bool; Destructive DestructiveOn}
     Settle      time.Duration        // Apply のあと読み直すまでの待ち
     ObserveOnly bool                 // 観測だけ。Apply・Delete を呼ばない
     DestructiveDelete bool           // 中身を失う type（volume・DB・バケット）
@@ -304,7 +304,7 @@ type Validator interface {
 | `FieldSpec.Type` の Float | 小数の値（/metrics の値・メモリの量）を、Condition の大小で比べる。NaN・±Inf は型に合わない | E-H4・N-T4 |
 | `FieldSpec.Digest` | 観測は中身の sha256（`sha256:<hex>`）だけ。比べるときは宣言の値も sha256 にする。平文を観測・plan・Record に出さない（host のファイル・ユニットの中身） | E-E2・E-D5 |
 | `FieldSpec.Match` | 宣言と観測の比べ方を provider が決める field（provider の正規形で吸収する）。例：宣言した slot・キーだけを比べる（VM の disks・nics・FW の options）・作るときだけ使う（template）・付け替えで名前の変わる volume を比べない・書き方の違い（`2G` と `2048`）をずれにしない。無ければ型の比べ方 | E-I7・E-D1・E-C2 |
-| `FieldSpec.Destructive` | create・update・delete のどれで破壊的になるかを Schema に静的に書く。破壊的な変更は budget と承認に通す。**未実装**（§8.1）。いまは削除を `DestructiveDelete`、状況で決まる変更を `Classifier`、一回きりの操作を `OpSpec.Destructive` で言う | E-C1・E-A1・N-D8・N-G10・N-C4 |
+| `FieldSpec.Destructive` | create・update・delete のどれで破壊的になるかを Schema に静的に書く（`DestructiveOnCreate`・`DestructiveOnUpdate`・`DestructiveOnDelete` の組）。create はその field を宣言して作るとき、update はその field の値が変わるとき、delete は観測にその field があるものを消すとき（`ensure: absent`・prune）。破壊的な変更は budget と承認に通す（`ensure: absent` と同じ。budget の破壊的な変更に数え、承認は該当する Policy の approval に従う）。状況で決まる変更・Policy によらず承認を求める変更は `Classifier` で言い、plan は両方を合わせる（どちらかが言えば破壊的）。宣言に無いものを消さないのは `DestructiveDelete`、一回きりの操作は `OpSpec.Destructive` | E-C1・E-A1・N-D8・N-G10・N-C4 |
 | `Settle` | Apply のあと読み直すまで待つ | E-J6・E-R3 |
 | `ObserveOnly` | 観測だけの type（在庫・operational な状態・golden config） | E-B7・E-E4・N-B5・N-B6・N-A7 |
 | `DestructiveDelete` | 宣言から消えても、既定で消さない type | E-C3・N-C2 |
@@ -1108,7 +1108,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | `status` サブコマンド | §2.1・§5.5 | daemon の `/status` だけ |
 | `policy_sets` と `--policy-set` | §3.6・§5.5 | intent の最上位の field として reject する |
 | Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
-| `FieldSpec.Destructive`（field ごとの破壊的な変更の印） | §3.3 | 削除は `DestructiveDelete`、状況で決まる変更は `Classifier`、一回きりの操作は `OpSpec.Destructive` で言う |
 | nftables の `Classifier`（base chain の作成・policy の変更を破壊的に数える） | §7.1 | nftables は `Classifier` を持たない |
 | Procedure の `trigger: {policy: …}`・`trigger: before_delete`・step `exec`・`on_failure` の rollback・`disruption` と Event `Disruption` | §3.7・§5.2 | `trigger` は `on_drift`・`manual`、`on_failure` は `halt` だけ。ほかは reject する |
 | Expand の `Now` | §3.8 | `Input` に時刻を渡さない |

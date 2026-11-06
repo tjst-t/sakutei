@@ -110,10 +110,10 @@ type Change struct {
 	Wave int `json:"wave,omitempty"`
 	// Request は承認の依頼の ID（該当する Policy に approval がある、E-L2・N-L2）。
 	Request string `json:"request,omitempty"`
-	// Classified は provider が状況で言った変更の性質（壊す・承認が要る）の理由
-	// （§3.3 の Classifier、E-C2・E-B6）。
+	// Classified は provider が言った変更の性質（壊す・承認が要る）の理由（§3.3 の
+	// Classifier と FieldSpec.Destructive、E-C2・E-B6・E-C1）。
 	Classified []string `json:"classified,omitempty"`
-	// NeedsApproval は provider が承認を求めた変更（E-C2）。
+	// NeedsApproval は provider が承認を求めた変更（Classifier、E-C2）。
 	NeedsApproval bool `json:"needs_approval,omitempty"`
 	// ApprovedBy は数えた承認者（不変条件 21）。
 	ApprovedBy []string `json:"approved_by,omitempty"`

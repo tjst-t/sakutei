@@ -392,6 +392,12 @@ func lintSchema(t *testing.T, s core.Schema) {
 			if f.Identity && f.Type == core.Secret {
 				t.Errorf("type %s の field %s: Secret は identity にできない", kind, name)
 			}
+			if f.Destructive != 0 && ks.ObserveOnly {
+				t.Errorf("type %s の field %s: 観測だけの type で壊す field は矛盾（Apply・Delete を呼ばない）", kind, name)
+			}
+			if f.Destructive&^(core.DestructiveOnCreate|core.DestructiveOnUpdate|core.DestructiveOnDelete) != 0 {
+				t.Errorf("type %s の field %s: Destructive に知らない操作 %d がある", kind, name, f.Destructive)
+			}
 			if f.Identity && ks.ObserveOnly {
 				t.Errorf("type %s の field %s: 観測だけの type に identity は要らない（作り直さない）", kind, name)
 			}

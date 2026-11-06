@@ -22,6 +22,7 @@ import (
 
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/plan"
+	"github.com/tjst-t/sakutei/v3/record"
 	"github.com/tjst-t/sakutei/v3/sdk/fake"
 )
 
@@ -86,5 +87,81 @@ func TestDecideClassifier(t *testing.T) {
 	}
 	if c := decide(newP()); c.Action != plan.ActApply || c.NeedsApproval {
 		t.Fatalf("%+v", c)
+	}
+}
+
+// TestDecideFieldDestructive は Schema が壊すとした field（FieldSpec.Destructive）の
+// 変更を budget の壊す変更に数える（§3.3、E-C1・不変条件 9）。承認は ensure: absent と
+// 同じく、該当する Policy に approval があるときだけ求める（不変条件 21）。作る・変える・
+// 消すのどれで壊すかは field ごとに決まる。
+func TestDecideFieldDestructive(t *testing.T) {
+	ks := core.Schema{Version: "fake/1", Kinds: map[string]core.KindSchema{"chain": {Fields: map[string]core.FieldSpec{
+		"rules":  {Type: core.List},
+		"hook":   {Type: core.String, Destructive: core.DestructiveOnCreate | core.DestructiveOnDelete},
+		"policy": {Type: core.String, Destructive: core.DestructiveOnUpdate},
+	}}}}
+	id := core.ID{Type: "fw/chain", Name: "a"}
+	decide := func(r core.Resource, o core.Observation, in plan.Input) plan.Change {
+		p := fake.New(ks)
+		p.Set(id, o)
+		r.ID = id
+		in.Resources, in.Now = []core.Resource{r}, time.Unix(0, 0)
+		in.Readers = map[string]core.Reader{"fw": p}
+		return plan.Decide(context.Background(), in).Changes[0]
+	}
+	cur := core.Observation{Availability: core.Present, Fields: core.Fields{"hook": "input", "policy": "accept", "rules": []any{"accept"}}}
+	gone := core.Observation{Availability: core.Absent}
+	plain := core.Observation{Availability: core.Present, Fields: core.Fields{"rules": []any{"accept"}}}
+	unlimited := core.Budget{PerCycle: core.Unlimited, DestructivePerCycle: core.Unlimited, DestructivePerWindow: core.Unlimited, MaxIneffectiveApplies: core.Unlimited}
+	zero := unlimited
+	zero.DestructivePerCycle = 0
+	budget := core.Policy{Name: "b", Select: core.Selector{All: true}, Budget: &zero}
+	gate := core.Policy{Name: "g", Select: core.Selector{All: true}, Budget: &unlimited, Approval: &core.Approval{N: 1, Of: []string{"alice"}}}
+
+	cases := []struct {
+		name        string
+		r           core.Resource
+		o           core.Observation
+		op          plan.Op
+		destructive bool
+	}{
+		{"壊す field を変える", core.Resource{Fields: core.Fields{"policy": "drop"}}, cur, plan.Update, true},
+		{"壊さない field を変える", core.Resource{Fields: core.Fields{"rules": []any{"drop"}}}, cur, plan.Update, false},
+		{"壊す field を宣言して作る", core.Resource{Fields: core.Fields{"hook": "input", "policy": "drop"}}, gone, plan.Create, true},
+		{"壊す field の無い作成", core.Resource{Fields: core.Fields{"policy": "drop"}}, gone, plan.Create, false},
+		{"壊す field を持つものを消す", core.Resource{Ensure: core.EnsureAbsent}, cur, plan.Delete, true},
+		{"壊す field の無いものを消す", core.Resource{Ensure: core.EnsureAbsent}, plain, plan.Delete, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			// Policy に approval が無ければ承認なしで進む（強制で承認を求めない）。
+			c := decide(tc.r, tc.o, plan.Input{})
+			if c.Op != tc.op || c.Destructive != tc.destructive || c.NeedsApproval || c.Action != plan.ActApply {
+				t.Fatalf("approval の無いとき: %+v", c)
+			}
+			if tc.destructive && tc.op != plan.Delete && len(c.Classified) != 1 {
+				t.Fatalf("理由が無い: %+v", c)
+			}
+			// budget の壊す変更に数える。
+			c = decide(tc.r, tc.o, plan.Input{Policies: []core.Policy{budget}})
+			if want := map[bool]plan.Action{true: plan.ActHalt, false: plan.ActApply}[tc.destructive]; c.Action != want {
+				t.Fatalf("destructive_per_cycle 0: %+v", c)
+			}
+			// Policy に approval があれば承認まで Apply しない。揃えば Apply する。
+			c = decide(tc.r, tc.o, plan.Input{Policies: []core.Policy{gate}})
+			if c.Action != plan.ActPending || c.NewRequest == nil {
+				t.Fatalf("approval のある Policy で承認なしで進んだ: %+v", c)
+			}
+			appr := map[string]record.Approval{c.Request: {Request: *c.NewRequest, Decisions: []record.Decision{{By: "alice", Decision: record.Approve, At: time.Unix(0, 0)}}}}
+			if c := decide(tc.r, tc.o, plan.Input{Policies: []core.Policy{gate}, Approvals: appr}); c.Action != plan.ActApply || len(c.ApprovedBy) != 1 {
+				t.Fatalf("承認のあと: %+v", c)
+			}
+		})
+	}
+
+	// prune も同じ（観測にある field で決める）。
+	ch := plan.Change{Op: plan.Prune, Current: cur}
+	if fs := plan.DestructiveFields(ch, ks.Kinds["chain"]); len(fs) != 1 || fs[0] != "hook" {
+		t.Fatalf("prune: %v", fs)
 	}
 }
