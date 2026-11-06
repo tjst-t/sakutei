@@ -44,16 +44,19 @@ const (
 	Converging Op = "converging" // 相手が Converging なので重ねない（E-A4・E-D1）
 	Prune      Op = "prune"      // prune する Range の宣言に無いもの（unmanaged）を消す（E-C3・E-K2）
 	Unmanaged  Op = "unmanaged"  // 宣言に無いが消さない。通知するだけ（E-D4・E-B6・N-I3）
+	// Skipped は observe_every で観測を間引いた宣言（E-N2）。観測していないので比べず、
+	// 何もしない（前の観測を使わない、不変条件 1）。前に観測したときは宣言どおりだった。
+	Skipped Op = "skipped"
 )
 
 // order は文と JSON の要約に出す順。
-var order = []Op{Create, Update, Delete, Prune, Drift, Unknown, Converging, Unmanaged, None}
+var order = []Op{Create, Update, Delete, Prune, Drift, Unknown, Converging, Unmanaged, Skipped, None}
 
-var opMark = map[Op]string{Create: "+", Update: "~", Delete: "-", Prune: "-", Drift: "!", Unknown: "?", Converging: "…", Unmanaged: "*", None: " "}
+var opMark = map[Op]string{Create: "+", Update: "~", Delete: "-", Prune: "-", Drift: "!", Unknown: "?", Converging: "…", Unmanaged: "*", Skipped: ".", None: " "}
 
 var opLabel = map[Op]string{
 	Create: "作る", Update: "変える", Delete: "消す", Prune: "unmanaged を消す", Drift: "drift（通知のみ）",
-	Unknown: "Unknown", Converging: "Converging", Unmanaged: "unmanaged", None: "そのまま",
+	Unknown: "Unknown", Converging: "Converging", Unmanaged: "unmanaged", Skipped: "観測を間引いた", None: "そのまま",
 }
 
 // Action は判定した操作をこの cycle にどう扱うか。
@@ -74,8 +77,9 @@ const (
 // Writes は op が現実を変える操作か。
 func (op Op) Writes() bool { return op == Create || op == Update || op == Delete || op == Prune }
 
-// Settled は op が「この cycle に残るずれ」でないか（宣言どおりか、宣言に無く消さないもの）。
-func (op Op) Settled() bool { return op == None || op == Unmanaged }
+// Settled は op が「この cycle に残るずれ」でないか（宣言どおりか、宣言に無く消さないもの、
+// 前に観測して宣言どおりだったので観測を間引いたもの）。
+func (op Op) Settled() bool { return op == None || op == Unmanaged || op == Skipped }
 
 // FieldChange は field 1 つのずれ。Observed は観測に field が無ければ書かない
 // （Missing）。観測しなかった値を作らない（不変条件 29）。
@@ -129,6 +133,12 @@ type Change struct {
 	// を使う数（reimage の作成の側は 0）。
 	Lane       string `json:"lane,omitempty"`
 	LaneWeight int    `json:"-"`
+	// ObserveEvery は該当する Policy の observe_every の最も小さいもの（2 以上のときだけ、
+	// E-N2）。Observed は最後に観測して宣言どおりだった cycle、NextObserve は次に観測する
+	// cycle（どちらも観測を間引いたときだけ）。
+	ObserveEvery int    `json:"observe_every,omitempty"`
+	Observed     uint64 `json:"observed_cycle,omitempty"`
+	NextObserve  uint64 `json:"next_observe,omitempty"`
 
 	// reconcile が Apply した結果。
 	Outcome Outcome `json:"outcome,omitempty"`
@@ -240,6 +250,9 @@ type Result struct {
 	// Revision は intent の revision（Expand の出力のハッシュ。--expect-revision に渡す、
 	// E-J9・E-L5・N-J9）。
 	Revision string `json:"revision,omitempty"`
+	// Cycle はこの判定の cycle の番号（前の cycle の marks の番号の次）。observe_every を
+	// 書いた宣言があるときだけ出す（Change の next_observe と比べる、E-N2）。
+	Cycle uint64 `json:"cycle,omitempty"`
 }
 
 // provider のバージョンの扱い（VersionStatus.State）。
@@ -511,7 +524,7 @@ func (r Result) WriteText(w io.Writer) error {
 		fmt.Fprintf(&b, "intent の revision: %s\n", r.Revision)
 	}
 	for _, c := range r.Changes {
-		if c.Op == None {
+		if c.Op == None || c.Op == Skipped {
 			continue
 		}
 		head := fmt.Sprintf("%s %s", opMark[c.Op], c.Resource)

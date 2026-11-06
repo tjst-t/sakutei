@@ -113,6 +113,16 @@ type Marks struct {
 	// Causes は前の cycle に残った変更（Apply しなかった・効かなかった）の原因と宣言の
 	// ハッシュ。宣言が同じなら次の cycle も同じ原因を付ける（E-J13）。
 	Causes map[string]CauseMark `json:"causes,omitempty"`
+	// Converged は observe_every を書いた宣言ごとの、最後に観測して宣言どおりだった cycle
+	// と、そのときの宣言のハッシュ（観測を間引く、E-N2）。観測の値は置かない（不変条件 1）。
+	// 無い宣言・宣言が変わった宣言は次の cycle に必ず観測する。
+	Converged map[string]ConvergedMark `json:"converged,omitempty"`
+}
+
+// ConvergedMark は宣言 1 件の、最後に観測して宣言どおりだった cycle と宣言のハッシュ。
+type ConvergedMark struct {
+	Cycle   uint64 `json:"cycle"`
+	Desired string `json:"desired"`
 }
 
 // Hashes は 1 cycle の Expand の入力と出力のハッシュ（E-J13・E-J9）。Intent は intent の

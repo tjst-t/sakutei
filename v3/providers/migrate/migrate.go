@@ -179,7 +179,7 @@ func Convert(in Input) (*Output, error) {
 			case "workflows":
 				p.wfs = v.Seq
 			case "observe_tiers":
-				c.note("%s: observe_tiers は捨てた（新しいコアは毎 cycle 観測する。§7.2）", d.name)
+				c.note("%s: observe_tiers は書き直さない（観測を間引くなら、ラベルで選ぶ Policy の observe_every を手で書く。§3.6）", d.name)
 			case "scopes":
 				p.pols = append(p.pols, c.scopes(d.name, v)...)
 			case "profile":
@@ -467,7 +467,7 @@ func (c *conv) resource(file string, i int, n *yaml.Node) *v2res {
 				c.refuse("%s: deletion_policy %q は書き直せない", at, s)
 			}
 		case "observe_tier":
-			c.note("%s: observe_tier は捨てた（新しいコアは毎 cycle 観測する）", at)
+			c.note("%s: observe_tier は書き直さない（観測を間引くなら、ラベルで選ぶ Policy の observe_every を手で書く）", at)
 		case "ensure":
 			switch s, _ := str(v); s {
 			case "absent":

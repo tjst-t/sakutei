@@ -283,12 +283,12 @@ func confirmed(p core.Event, changes map[string]plan.Change, ranges map[string]p
 	f := c.Final()
 	switch p.Kind {
 	case KindUnknown:
-		return f != plan.Unknown
+		return f != plan.Unknown && f != plan.Skipped
 	case KindConverging:
-		return f != plan.Converging
+		return f != plan.Converging && f != plan.Skipped
 	}
-	if f == plan.Unknown || f == plan.Converging {
-		return false
+	if f == plan.Unknown || f == plan.Converging || f == plan.Skipped {
+		return false // 確かめていない（観測を間引いた宣言を含む、不変条件 29）
 	}
 	if p.Kind == KindDeleteRefused {
 		// 消す操作がまだ残る（この cycle では試していない）なら、reject が続くかは分からない。
@@ -349,6 +349,8 @@ func cycleDone(r plan.Result, d time.Duration) core.Event {
 			v["converging"]++
 		case plan.Prune, plan.Unmanaged:
 			v["unmanaged"]++
+		case plan.Skipped:
+			v["skipped"]++
 		}
 		switch c.Outcome {
 		case plan.OutcomeOK:

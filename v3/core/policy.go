@@ -45,7 +45,11 @@ type Policy struct {
 	Until  time.Time
 	Reason string
 	By     string
-	Origin Origin
+	// ObserveEvery は当たる宣言を何 cycle に 1 回観測するか（E-N2）。0 は書いていない。
+	// 書いた Policy のうち最も小さいものが勝つ。初回・未収束・宣言が変わった cycle は
+	// 間隔によらず観測する。
+	ObserveEvery int
+	Origin       Origin
 }
 
 // PolicySet は daemon ごとに使う Policy の組（intent の policy_sets:、起動フラグ

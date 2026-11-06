@@ -544,7 +544,7 @@ func (d *decoder) rangeOf(n *yaml.Node, path string) (core.Range, bool) {
 
 // policy は Policy を読む（§3.6）。select・mode・budget・approval・applicant。
 func (d *decoder) policy(n *yaml.Node, path string) (core.Policy, bool) {
-	obj := d.object(n, path, "name", "select", "mode", "budget", "approval", "applicant", "windows", "allow", "reason")
+	obj := d.object(n, path, "name", "select", "mode", "budget", "approval", "applicant", "windows", "allow", "reason", "observe_every")
 	if obj == nil {
 		return core.Policy{}, false
 	}
@@ -602,10 +602,18 @@ func (d *decoder) policy(n *yaml.Node, path string) (core.Policy, bool) {
 	if v := obj["reason"]; v != nil {
 		p.Reason, _ = d.str(v, path+".reason")
 	}
+	// 観測の間引き（E-N2）。1 は毎 cycle。
+	if v := obj["observe_every"]; v != nil {
+		if i, ok := v.Scalar.(int); v.Kind != yaml.Scalar || !ok || i < 1 {
+			d.reject(v, path+".observe_every", "1 以上の整数（cycle の数）を書く")
+		} else {
+			p.ObserveEvery = i
+		}
+	}
 	if v := obj["allow"]; v != nil {
 		p.Allow = d.allow(v, path+".allow")
 		// allow は budget の外の別の枠。方針（mode・budget）を持たない（E-J2）。
-		for _, k := range []string{"mode", "budget"} {
+		for _, k := range []string{"mode", "budget", "observe_every"} {
 			if obj[k] != nil {
 				d.reject(obj[k], path+"."+k, "allow の Policy に %s は書けない（対象の変更の方針はほかの Policy に書く）", k)
 			}

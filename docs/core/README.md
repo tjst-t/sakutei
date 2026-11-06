@@ -77,7 +77,7 @@ v2 は 303 件のユースケースのほとんどを満たした。ただし同
 | 機能 | 戻す目安（どれか 1 つ） | 戻すときの最小の interface |
 |---|---|---|
 | 観測の一括取得 | 1 つの provider の観測が cycle の間隔の 3 割を超える／API の呼び出しに課金がある | `Observe(ids)` がすでに一覧を受けるので、provider の中で一括 API を使うだけ。コアの変更なし |
-| 観測の間引き | リソースが 1 万件を超える／遅い BMC が 100 台を超える | Policy の `observe_every`（初回・未収束・desired が変わった cycle は必ず観測） |
+| 観測の間引き | リソースが 1 万件を超える／遅い BMC が 100 台を超える | Policy の `observe_every`（初回・未収束・desired が変わった cycle は必ず観測）。実装した（§3.6） |
 | 影響範囲だけの収束 | 秒単位の反映が契約上の要求になった（テナントのセルフサービス） | Graph に「出力の差分から下流をたどる」関数。budget は全体と共有し、その経路では prune しない |
 | シャード | 拠点が 3 つ以上で、1 つの daemon から全部に届かない | Range ごとに daemon を分ける起動フラグ（どの Range を担当するか）。intent は 1 つのまま |
 | fencing | 同じ範囲を 2 つの daemon が持つ引き継ぎが日常になった | Record に範囲ごとの世代を置き、Apply の前に確認する任意の interface |
@@ -98,7 +98,7 @@ v2 は 303 件のユースケースのほとんどを満たした。ただし同
 | 0 ロック | Record のロック（flock）を取る | 取れなければ「進めない cycle」になる。観測して、自分の結果と read-only HTTP API に出すだけ。Apply・Delete・Procedure の前進・Record への書き込み・sink への送信はしない（ロックを持つ側がする）。結果に `advanced_elsewhere` を立てる |
 | 1 読み込み | intent・接続設定・Record（一時的な Policy・marks・Procedure の進捗・承認・通知の状態）を読む。外部入力と secret の世代を読む | intent か設定が読めない・形が誤り → その cycle は何もしない（終了コード 2）。Record が読めない → 全体を report に寄せる。外部入力が届かない → Expand に「届かない」と伝える |
 | 2 Expand | Expand を順に呼び、Resource・Range・Policy・Procedure・採番の要求・診断を得る。出力を検証する（同じ ID・未知の field・循環・範囲の重なり・Schema に無い field）。採番の要求があれば空きを選んで intent のファイルに書き足し、Expand をもう 1 回だけ呼ぶ | 検証で reject したら何もしない（終了コード 2）。診断で Unknown にされた Resource は、観測も Apply もしない |
-| 3 観測 | provider ごとに `Observe(ids)` を、Range ごとに `List` を呼ぶ。provider のバージョンを Record の marks と比べる | 呼び出しが失敗した ID は Unknown。List が失敗した範囲は「不完全」 |
+| 3 観測 | provider ごとに `Observe(ids)` を、Range ごとに `List` を呼ぶ。Policy の `observe_every` で間引く宣言は観測しない（§3.6）。provider のバージョンを Record の marks と比べる | 呼び出しが失敗した ID は Unknown。List が失敗した範囲は「不完全」 |
 | 4 比べる | 宣言に書いた field だけを比べ、操作（create・update・delete・prune・なし）を決める。原因（宣言・外部入力・ずれ）を marks のハッシュと比べて付ける（§3.8） | Unknown・Converging の Resource は操作なし |
 | 5 方針の判定 | 操作ごとに該当する Policy を合わせ（最も厳しいものが勝つ）、mode・window・budget・承認・allow を判定する。Graph で順番（wave）を決める。Procedure の起動条件を判定する | budget を超えたら、超過分だけ保留するのでなく全体を halt する。承認待ちは Event に出して止める |
 | 6 Apply | wave ごとに Apply・Delete を並べて呼ぶ。Transaction を持つ provider には two-phase Apply をする。Procedure を 1 step ずつ進める | 失敗はその Resource だけ。下流は同じ cycle に進めない |
@@ -408,6 +408,9 @@ policies:
   - name: legacy
     select: {labels: {site: legacy}}
     mode: report                      # 差分は通知するだけ
+  - name: slow-bmc
+    select: {type: bmc/system}
+    observe_every: 5                  # 宣言どおりのあいだは 5 cycle に 1 回だけ観測する
   - name: decommission-rack-3         # 大量の正当な作業（一時的な allow）
     select: {labels: {rack: "3"}, type: bmc/system}
     allow: {kind: reimage, max_count: 48}
@@ -438,7 +441,7 @@ type Policy struct {
     Applicant string         // 申請者。separation: true のときは必須
     Allow     *Allow         // {Kind: delete|update|create|reimage|destructive; MaxCount}
     Until     time.Time; Reason, By string // 一時的な Policy と allow
-    // ObserveEvery int       // 既定 1（毎 cycle）。未実装
+    ObserveEvery int          // 書かなければ 0（間引かない）
 }
 // most-restrictive-wins の合わせ方は plan の判定（v3/plan）の 1 か所にある
 ```
@@ -456,7 +459,7 @@ type Policy struct {
 | `until`・`reason`・`by` | 一時的な Policy。期限で消える。読めなければ止める側に寄せる | E-J4・N-Q1・E-R2・N-R1 |
 | 合わせ方 | 複数が該当すれば、最も厳しいものが勝つ（report は apply より、承認ありは無しより、小さい budget は大きい budget より） | E-J5・E-S1 |
 | `policy_sets` と `--policy-set` | 同じ intent で、観測だけの daemon と進める daemon を並べる。決まりは次のとおり：<br>・組は、組の名前 → その組で使う Policy の並び。並びには `policies:` の Policy の名前か、その組だけで使う Policy をその場で書く。<br>・`--policy-set` で組を選んだ daemon（plan・reconcile・status も）は、組の Policy だけで判定する。選ばなければ `policies:` の全部（組の中にその場で書いた Policy は使わない）。<br>・宣言に無い名前は reject する（終了コード 2）。`policies:` に無い名前を並べた組・中身の無い組も reject する。Policy の名前は `policies:` と全部の組を通して 1 つ（同じ名前の Policy が組によって違う中身を持たない。plan・audit・承認の依頼は Policy の名前で引く）。<br>・Record は組ごとに分ける（§3.9）。<br>・一時的な Policy と承認は、効かせたい組の Record に書く。<br>・組どうしで進める範囲が重ならないように書くのは人。コアは確かめない（同じ Resource を 2 つの組が apply にすれば、どちらの daemon も書く） | E-M5・N-M7・E-S5・E-J11 |
-| `observe_every` | 遅い装置の観測を間引く（任意。初回・未収束・desired が変わった cycle は必ず観測）。**未実装**（§8.1） | E-N2 |
+| `observe_every` | 遅い装置の観測を間引く（任意。初回・未収束・desired が変わった cycle は必ず観測）。決まりは次のとおり：<br>・値は cycle の数（1 以上の整数。1 は毎 cycle）。時間でなく cycle で数えるので、one-shot 実行の列と daemon で同じ cycle に観測する。<br>・該当する Policy のうち `observe_every` を書いたものの最も小さい値が勝つ。書かない Policy は縛らない（`select: {all: true}` の Policy があっても間引ける）。allow の Policy には書けない（reject）。`--policy-set` で組を選べば組の Policy だけを見る。<br>・間引くのは宣言（Resource）の観測だけ。Range の List と、宣言に無いもの（unmanaged）の観測は毎 cycle する。<br>・間の cycle は、その宣言を観測せず、比べず、Apply も Delete もしない。前の観測を使わない（P1・不変条件 1）。手で変えられても、次に観測する cycle まで気づかない。plan・status・`/status` では op `skipped` と出し、`observe_every`・前に観測して宣言どおりだった cycle（`observed_cycle`）・次に観測する cycle（`next_observe`）を付ける。結果の `cycle` はその判定の cycle の番号。終了コードでは残るずれに数えない。その宣言の level Event は resolved にしない（不変条件 29）。<br>・cycle をまたいで覚えるのは、宣言ごとの「最後に観測して宣言どおりだった cycle と、そのときの宣言のハッシュ」だけ（Record の marks の `converged`）。観測の値は置かない。印は、観測して（Apply したなら再観測して）宣言どおりだった cycle に書き、宣言どおりでなかった・観測できなかった・Procedure が受け持つ field がずれていた cycle に消す。<br>・観測する（間引かない）のは次のとき：印が無い（初回・前の cycle に未収束・Record を失った）・宣言のハッシュが印と違う（secret の世代の変化を含む）・印の cycle から `observe_every` の cycle が経った・provider のバージョンを受け入れていない（差分が出ないことを全部で確かめる）・halt した Procedure の対象。<br>・観測する宣言の待ちの判定に要る宣言（上流・`when` の参照・confirm（before）の参照・消す宣言の下流）と、同じ `transaction.group` の宣言も、間引かずに観測して比べる（その先もたどる）。<br>・同じ cycle の再観測（§3.5）は間引かない。 | E-N2 |
 | `cycle.interval`・`stuck_after` | cycle の間隔と、続いた状態を stuck に上げる cycle 数 | E-J11・E-H1 |
 | provider のバージョンでの停止 | バージョンが変わった provider の操作（Procedure の起動と書く step を含む）は、その cycle を report にする。その cycle に差分が出なければ新しいバージョンを受け入れ、出たら halt して `sakutei accept-version <provider>` まで report。差分が出なくても観測できないもの（Unknown・Converging・List が不完全な Range）があれば、受け入れずに次の cycle を待つ。受け入れたバージョンと待っているバージョンは Record の marks（`provider_versions`）に置き、受け入れは audit に残す。marks に無い provider（初めての cycle・Record を失った）も受け入れていないものとして扱う | E-J12・N-S1・N-P3 |
 
@@ -810,6 +813,7 @@ record/
 - marks が無ければ消さない（不変条件 7）
 - provider のバージョンの受け入れを待つ（23。差分が出れば `sakutei accept-version` まで止まる）
 - 進捗が無い Procedure は、done_when で完了していれば起動しない（18）
+- `observe_every` の印が無ければ、どの宣言も観測する（§3.6）
 - 送信中の記録が無い操作は、観測で完了しているかを見てから起動する
 
 `runs/…/<target>.json` の例：
@@ -839,11 +843,12 @@ record/
   "provider_versions": {"dns": {"version": "dnszone/1"},
                         "pve": {"version": "proxmox/1", "pending": "proxmox/2", "since": "2026-11-05T22:40:00+09:00"}},
   "hashes": {"intent": "sha256:…", "inputs": "sha256:…", "output": "sha256:…"},
-  "causes": {"pve/vm/app02": {"cause": "intent", "desired": "sha256:…"}}
+  "causes": {"pve/vm/app02": {"cause": "intent", "desired": "sha256:…"}},
+  "converged": {"bmc/system/r3-n07": {"cycle": 18232, "desired": "sha256:…"}}
 }
 ```
 
-`provider_versions` は provider ごとの、受け入れたバージョン（`version`）と、受け入れを待つバージョン（`pending`）とそれを初めて見た時刻（`since`）。`pending` は今のバージョンを受け入れていないときだけ置く。`hashes` はその cycle の intent のファイル・外部入力・Expand の出力のハッシュ（`output` が intent の revision）、`causes` はその cycle の終わりに残った変更の原因と宣言のハッシュ（§3.8）。どちらも無ければ前の cycle と比べられないので、変更の原因は宣言にする。
+`provider_versions` は provider ごとの、受け入れたバージョン（`version`）と、受け入れを待つバージョン（`pending`）とそれを初めて見た時刻（`since`）。`pending` は今のバージョンを受け入れていないときだけ置く。`hashes` はその cycle の intent のファイル・外部入力・Expand の出力のハッシュ（`output` が intent の revision）、`causes` はその cycle の終わりに残った変更の原因と宣言のハッシュ（§3.8）。どちらも無ければ前の cycle と比べられないので、変更の原因は宣言にする。`converged` は Policy の `observe_every` が 2 以上の宣言の、最後に観測して宣言どおりだった cycle と宣言のハッシュ（§3.6）。無ければ次の cycle に観測する。
 
 audit の 1 行：
 
@@ -1139,7 +1144,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
-| Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
 | Procedure の `disruption` の overrun（見積もりを過ぎたら重く知らせる） | §3.7 | 見積もりは gate・status・Event `Disruption` に見せるだけ |
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
 | SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |

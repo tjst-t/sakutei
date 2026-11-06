@@ -64,14 +64,15 @@ func attribute(changes []Change, now record.Hashes, marks record.Marks) {
 }
 
 // NextCauses は次の cycle に渡す原因の marks。この cycle の終わりにも残った変更（Apply
-// しなかった・効かなかった）と、観測できなかった・相手が作業中だった宣言の前の原因を置く。
+// しなかった・効かなかった）と、観測できなかった・相手が作業中だった・観測を間引いた宣言の
+// 前の原因を置く。
 func NextCauses(r Result, marks record.Marks) map[string]record.CauseMark {
 	out := map[string]record.CauseMark{}
 	for _, c := range r.Changes {
 		switch {
 		case c.Cause != "" && !c.Final().Settled():
 			out[c.Resource] = record.CauseMark{Cause: string(c.Cause), Desired: c.DesiredHash}
-		case c.Op == Unknown || c.Op == Converging:
+		case c.Op == Unknown || c.Op == Converging || c.Op == Skipped:
 			if m, ok := marks.Causes[c.Resource]; ok && m.Desired == c.DesiredHash {
 				out[c.Resource] = m
 			}

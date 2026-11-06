@@ -132,7 +132,8 @@ func (v *versions) settle(r *plan.Result, exec *stateExec, now time.Time, errs *
 		switch {
 		case c.Op.Writes() || len(c.Handover) > 0:
 			diff[p] = true
-		case c.Op == plan.Unknown || c.Op == plan.Converging:
+		case c.Op == plan.Unknown || c.Op == plan.Converging || c.Op == plan.Skipped:
+			// 受け入れを待つ provider の宣言は観測を間引かない（plan の skipping）。
 			unsure[p] = true
 		}
 	}

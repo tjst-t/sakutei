@@ -474,7 +474,8 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	next := record.Marks{Cycle: marks.Cycle + 1, At: now, RangeCounts: nextCounts(r, marks, gone), BudgetWindows: windows,
 		Ineffective: ineffective, InputCounts: inputCounts(marks, in.InputCounts),
 		Lanes:            lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] }, procLanes),
-		ProviderVersions: vers.marks(marks, now), Hashes: nextHashes(in.Hashes, marks), Causes: plan.NextCauses(r, marks)}
+		ProviderVersions: vers.marks(marks, now), Hashes: nextHashes(in.Hashes, marks), Causes: plan.NextCauses(r, marks),
+		Converged: plan.NextConverged(r, marks, marks.Cycle+1)}
 	if err := in.Record.WriteMarks(next); err != nil {
 		errs = append(errs, "Record に書けない: "+err.Error())
 	}

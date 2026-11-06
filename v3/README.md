@@ -60,7 +60,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 1. Record のロックを取る。取れなければ何も進めない cycle になる。
 2. temporary Policy・承認・Procedure の進捗を読み、audit に残す。
 3. provider のバージョンを marks と比べ、`accept-version` の要求を効かせる（下の「provider のバージョン」）。
-4. `plan.Decide` と同じ判定で変更に原因を付け、wave ごとに Apply する（下の「変更の原因と intent の revision」）。
+4. `plan.Decide` と同じ判定で変更に原因を付け、wave ごとに Apply する（下の「変更の原因と intent の revision」）。`observe_every` で間引く宣言は観測しない（下の「観測の間引き」）。
 5. settle を待ってから再観測する。上流が反映されたら、下流を同じ cycle で re-observe して Apply する。
 6. 受け入れていない provider に差分が出たかを見る。出なければ受け入れる。
 7. Procedure を進める。
@@ -74,7 +74,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `LOCK` | flock |
 | `format` | Record の形式 |
 | `policy_set.json` | この Record を進める Policy の組（`--policy-set`。なしも 1 つの組と数える）。最初の cycle が書く |
-| `marks.json` | marks：Range ごとの件数・budget の window・ineffective Apply の回数・外部入力の件数（`input_counts`）・allow の使用数（`lanes`）・provider のバージョン（`provider_versions`）・intent・外部入力・Expand の出力のハッシュ（`hashes`）・残った変更の原因（`causes`） |
+| `marks.json` | marks：Range ごとの件数・budget の window・ineffective Apply の回数・外部入力の件数（`input_counts`）・allow の使用数（`lanes`）・provider のバージョン（`provider_versions`）・intent・外部入力・Expand の出力のハッシュ（`hashes`）・残った変更の原因（`causes`）・観測を間引く宣言の、最後に観測して宣言どおりだった cycle（`converged`） |
 | `audit/` | audit（各行が前の行のハッシュを持つハッシュチェーン） |
 | `events/` | `state.json`（今 firing の一覧）・`outbox/`・`cursors/`（sink ごとの位置。audit の位置は `cursors/audit/`） |
 | `health.json` | health |
@@ -730,6 +730,22 @@ $ sakutei --intent intent --config config.yaml --record /var/lib/sakutei/advance
 - 原因は cycle の単位で決める。Apply しなかった・効かなかった変更は marks の `causes` に原因と宣言のハッシュを置き、宣言が同じあいだは次の cycle も同じ原因を付ける（承認待ち・freeze のあとに Apply しても、出たときの原因で残る）。
 - audit は、Apply・Delete・prune の行に `cause` を、cycle が書く行に全部 `intent_revision` を残す。
 - ハッシュを知らない入力（`cycle.Input.Hashes` が空。テストで直接組んだ入力）では原因を付けず、marks の `hashes` も書き換えない。
+
+## 観測の間引き（Policy の `observe_every`、E-N2）
+
+```yaml
+policies:
+  - {name: default, select: {all: true}}
+  - {name: slow-bmc, select: {type: bmc/system}, observe_every: 5}
+```
+
+- 値は cycle の数（1 以上の整数）。該当する Policy のうち `observe_every` を書いたものの最も小さい値を使う。書かない Policy は縛らない。allow の Policy には書けない（reject）。`--policy-set` で選んだ組では、組の Policy だけを見る。
+- 判定は `plan.Decide` の 1 か所にあり（`plan/observe.go`）、reconcile・plan・status・daemon の `/status`・`/plan` が同じく間引く。同じ cycle の再観測（wave）は間引かない。
+- 間引いた宣言は Observe に渡さず、比べず、Apply も Delete もしない（前の観測を使わない、不変条件 1）。結果の op は `skipped`（文では「観測を間引いた」の数だけ）で、`observe_every`・`observed_cycle`（前に観測して宣言どおりだった cycle）・`next_observe`（次に観測する cycle）を付ける。結果の `cycle` はその判定の cycle の番号（`observe_every` を書いた宣言があるときだけ）。終了コードでは残るずれに数えない。level Event を resolved にしない（不変条件 29）。Event `CycleDone` の `skipped` に数を出す。
+- cycle をまたいで覚えるのは marks の `converged`（宣言ごとの、最後に観測して宣言どおりだった cycle と宣言のハッシュ）だけ。観測して（Apply したなら再観測して）宣言どおりなら書き、そうでなければ消す。間引いた cycle は前の値を保つ。cycle の番号は marks の `cycle` なので、cron の one-shot 実行の列と daemon で同じ cycle に観測する。
+- 次のときは間隔によらず観測する：`converged` に印が無い（初回・前の cycle に未収束・Record を失った）・宣言のハッシュが印と違う（secret の世代を含む）・印から `observe_every` の cycle が経った・provider のバージョンを受け入れていない・halt した Procedure の対象・Procedure が受け持つ field がずれていた次の cycle。
+- 観測する宣言の待ちの判定に要る宣言（上流・`when` の参照・confirm（before）の参照・消す宣言の下流）と、同じ `transaction.group` の宣言は、間引かずに観測して比べる（その先もたどる）。
+- Range の List と、宣言に無いもの（unmanaged）の観測は間引かない。
 
 ## テスト
 

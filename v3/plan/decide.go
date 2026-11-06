@@ -112,6 +112,26 @@ func Decide(ctx context.Context, in Input) Result {
 			}
 		}
 	}
+	// observe_every で観測を間引く宣言は観測せず、比べず、何もしない（E-N2・不変条件 1）。
+	// 同じ cycle の再観測は間引かない（対象は待っていた・観測できなかったものだけ）。
+	every := observeEvery(resources, in.Policies)
+	var skipped []Change
+	if len(every) > 0 {
+		out.Cycle = in.Marks.Cycle + 1
+	}
+	var skip map[core.ID]record.ConvergedMark
+	if in.Only == nil {
+		if skip = skipping(resources, every, in, g, in.Marks.Cycle+1); len(skip) > 0 {
+			subjects = nil
+			for _, r := range resources {
+				if m, ok := skip[r.ID]; ok {
+					skipped = append(skipped, skippedChange(r, every[r.ID], m, DesiredHash(r)))
+				} else {
+					subjects = append(subjects, r)
+				}
+			}
+		}
+	}
 
 	// step 3：Range ごとに List する。prune の根拠は List の ID だけ（不変条件 8）。
 	candidates := map[core.ID]int{} // 宣言に無い ID → Range の番号
@@ -145,6 +165,16 @@ func Decide(ctx context.Context, in Input) Result {
 		ids = append(ids, g.Refs(r.ID)...)
 		ids = append(ids, g.Dependents(r.ID)...)
 		ids = append(ids, ConfirmRefs(r, core.ConfirmBefore, g)...)
+	}
+	if len(skip) > 0 {
+		// 間引いた宣言は観測しない。待ちの判定に要るものは skipping が間引きから外した。
+		kept := ids[:0]
+		for _, id := range ids {
+			if _, ok := skip[id]; !ok {
+				kept = append(kept, id)
+			}
+		}
+		ids = kept
 	}
 	candIDs := make([]core.ID, 0, len(candidates))
 	for id := range candidates {
@@ -181,6 +211,7 @@ func Decide(ctx context.Context, in Input) Result {
 		classify(&c, r, in.Readers[r.ID.Provider()])
 		c.labels = r.Labels
 		c.DesiredHash = DesiredHash(r)
+		c.ObserveEvery = every[r.ID]
 		if c.Op.Writes() {
 			for _, d := range g.Downstream(r.ID) {
 				c.Downstream = append(c.Downstream, d.String())
@@ -195,6 +226,7 @@ func Decide(ctx context.Context, in Input) Result {
 		}
 	}
 
+	out.Changes = append(out.Changes, skipped...)
 	attribute(out.Changes, in.Hashes, in.Marks)
 
 	// step 5：この cycle に Apply するか。
