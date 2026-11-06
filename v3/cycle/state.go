@@ -190,7 +190,7 @@ func useApproval(rec *record.Record, audit *record.Audit, a record.Approval, c *
 // 変更と合わせて数える。超えれば cycle 全体を halt する（不変条件 20）。破壊的な
 // 操作は window の使用量を先に書く。
 func reserve(r *plan.Result, policies []core.Policy, names []string, destructive bool, used map[string]plan.BudgetUse,
-	fired map[string]int, marks record.Marks, base map[string]record.WindowUse, now time.Time, rec *record.Record) string {
+	fired map[string]int, marks record.Marks, now time.Time, persist func() error) string {
 	for _, h := range r.Halts {
 		if strings.HasPrefix(h.Scope, "policy ") {
 			return "budget を超えたので cycle 全体を halt した"
@@ -237,11 +237,33 @@ func reserve(r *plan.Result, policies []core.Policy, names []string, destructive
 		used[p.Name] = u
 	}
 	if destructive {
-		pre := marks
-		pre.BudgetWindows = windowsWith(base, fired, *r, nil)
-		if err := rec.WriteMarks(pre); err != nil {
+		if err := persist(); err != nil {
 			return "Record に書けないので送らない"
 		}
 	}
 	return ""
+}
+
+// useLane は trigger: {policy: …} の Procedure を起こす前に allow の枠を 1 使い、
+// Record の marks に書く（E-A9・E-J2）。枠は使う直前に数え、失敗しても戻さない。
+// procs は Procedure がこの cycle に使った数。使えなければ理由を返す。
+func useLane(r *plan.Result, name string, fired map[core.ID]bool, procs map[string]int, persist func() error) string {
+	for _, l := range r.Lanes {
+		if l.Policy != name {
+			continue
+		}
+		if !l.Open {
+			return fmt.Sprintf("allow %s が開いていない: %s", name, l.Note)
+		}
+		if l.Used+laneFired(*r, fired)[name]+procs[name] >= l.MaxCount {
+			return fmt.Sprintf("allow %s の max_count %d を使い切った", name, l.MaxCount)
+		}
+		procs[name]++
+		if err := persist(); err != nil {
+			procs[name]--
+			return "Record に書けないので起こさない"
+		}
+		return ""
+	}
+	return fmt.Sprintf("allow の Policy %s がこの cycle の Policy に無い", name)
 }

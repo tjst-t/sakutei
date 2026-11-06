@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/tjst-t/sakutei/v3/condition"
+	"github.com/tjst-t/sakutei/v3/config"
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/graph"
 )
@@ -27,11 +28,36 @@ import (
 // 参照の type・field を確かめる）。
 const targetPlaceholder = "_target_"
 
+// checkCommands は step exec のコマンドの名前が接続設定の commands にあるかを確かめる
+// （N-T3・E-T1）。在りかは設定にだけ書く（intent はパスを書けない）。
+func checkCommands(procs []core.Procedure, cfg *config.Config) []core.Diagnostic {
+	var diags []core.Diagnostic
+	for _, p := range procs {
+		for _, s := range append(append([]core.Step(nil), p.Steps...), p.Rollback...) {
+			if s.Kind != core.StepExec {
+				continue
+			}
+			if _, ok := cfg.Commands[s.Command]; !ok {
+				diags = append(diags, reject(p.Origin, "procedure "+p.Name, "step %s: コマンド %q が接続設定の commands に無い（ある名前: %s）",
+					s.Name, s.Command, strings.Join(sortedKeys(cfg.Commands), ", ")))
+			}
+		}
+	}
+	return diags
+}
+
 // checkProcedures は Procedure を検証し、次のものを reject する（不変条件 15・25、
 // E-M3）：同じ名前・知らない type・field・操作・式の誤り、同じ field を 2 つの
-// Procedure が受け持つ、申請者が分からない separation の gate。
-func checkProcedures(procs []core.Procedure, res []core.Resource, providers map[string]core.Provider, checks map[string]core.CheckFunc) []core.Diagnostic {
+// Procedure が受け持つ、申請者が分からない separation の gate、allow でない Policy を
+// 名指しする trigger。
+func checkProcedures(procs []core.Procedure, res []core.Resource, policies []core.Policy, providers map[string]core.Provider, checks map[string]core.CheckFunc) []core.Diagnostic {
 	var diags []core.Diagnostic
+	allows := map[string]bool{}
+	declared := map[string]bool{}
+	for _, p := range policies {
+		declared[p.Name] = true
+		allows[p.Name] = allows[p.Name] || p.Allow != nil
+	}
 	seen := map[string]core.Origin{}
 	g := graph.New(res)
 	owner := map[string]string{} // 対象の ID と field → 受け持つ Procedure
@@ -73,8 +99,18 @@ func checkProcedures(procs []core.Procedure, res []core.Resource, providers map[
 				}
 			}
 		}
+		// trigger: {policy: …} は allow の Policy の枠を使う（E-A9・N-A12）。
+		if p.Trigger.Kind == core.TriggerPolicy {
+			switch {
+			case !declared[p.Trigger.Policy]:
+				rej("trigger の policy %q が intent の Policy に無い", p.Trigger.Policy)
+			case !allows[p.Trigger.Policy]:
+				rej("trigger の policy %q は allow の Policy でない（枠を使って起こす）", p.Trigger.Policy)
+			}
+		}
+		all := append(append([]core.Step(nil), p.Steps...), p.Rollback...)
 		// separation の gate は申請者（sakutei start --as）が要る（E-L2・N-L2）。
-		for _, s := range p.Steps {
+		for _, s := range all {
 			if s.Kind == core.StepGate && s.Gate != nil && s.Gate.Separation && p.Trigger.Kind != core.TriggerManual {
 				rej("step %s: separation: true の gate は trigger: manual の Procedure にだけ書ける（申請者が分からない）", s.Name)
 			}
@@ -95,7 +131,7 @@ func checkProcedures(procs []core.Procedure, res []core.Resource, providers map[
 		lint("precondition", p.Precondition)
 		lint("done_when", p.DoneWhen)
 		lint("invariant", p.Invariant)
-		for _, s := range p.Steps {
+		for _, s := range all {
 			lint("step "+s.Name+" の skip_if", s.SkipIf)
 			lint("step "+s.Name+" の wait の when", s.When)
 			switch s.Kind {

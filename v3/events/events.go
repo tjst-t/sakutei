@@ -57,6 +57,9 @@ const (
 	KindCycleDone = "CycleDone"
 	// KindProcedureStep は Procedure の step を終えた・Procedure が終わった・取り消した（§3.7）。
 	KindProcedureStep = "ProcedureStep"
+	// KindDisruption は全体を止める作業の前（disruption を宣言した Procedure の最初の書く
+	// step の前、E-J8・E-H6・N-J8）。
+	KindDisruption = "Disruption"
 )
 
 // Input は Derive の入力。
@@ -239,10 +242,13 @@ func Derive(in Input) Output {
 			emit(core.Event{Kind: KindProcedureStep, Type: core.IncidentEvent, Scope: scope, Labels: s.Labels,
 				Message: fmt.Sprintf("%s: step %s を終えた", s.RunID, name)})
 		}
-		switch s.State {
-		case "done", "cancelled":
+		switch {
+		case s.State == "done", s.State == "cancelled", s.Cleared:
 			emit(core.Event{Kind: KindProcedureStep, Type: core.IncidentEvent, Scope: scope, Labels: s.Labels,
 				Message: fmt.Sprintf("%s: %s（%s）", s.RunID, s.State, s.Reason)})
+		}
+		if s.Notice != "" {
+			emit(core.Event{Kind: KindDisruption, Type: core.IncidentEvent, Scope: scope, Labels: s.Labels, Message: s.Notice})
 		}
 	}
 	emit(cycleDone(r, in.Duration))

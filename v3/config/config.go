@@ -15,12 +15,14 @@
 // Package config は接続設定（config ファイル、設計 §5.6）を読む。書くのは接続の
 // 設定だけで、Range・除外・Policy は書けない（不変条件 24、E-I6・E-S1・N-S2）。
 // 書けば intent に書くよう案内して reject する。書くのは provider の接続設定・
-// Event の sink（sinks）・read-only HTTP API の待ち受け（listen.read）。
+// Event の sink（sinks）・read-only HTTP API の待ち受け（listen.read）・外部入力と外の
+// コマンドの在りか（inputs・expanders・commands）。
 package config
 
 import (
 	"fmt"
 	"net"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -42,6 +44,9 @@ type Config struct {
 	// Expanders は外のコマンドの Expand の名前 → 在りか（E-B5・E-A7）。どれを
 	// 使うかは intent の expand:。
 	Expanders map[string]ExpanderConfig
+	// Commands は Procedure の step exec が動かす外のコマンドの名前 → 在りか
+	// （N-T3・E-T1）。どれを動かすかは intent の step exec。
+	Commands map[string]ExpanderConfig
 }
 
 // InputConfig は外部入力 1 つの在りか。いまはファイル（YAML か JSON）だけ。
@@ -50,8 +55,9 @@ type InputConfig struct {
 	Origin core.Origin
 }
 
-// ExpanderConfig は外のコマンドの Expand 1 つ。stdin に入力の JSON を渡し、
-// stdout の出力の JSON を読む（E-A11・N-A14）。
+// ExpanderConfig は外のコマンド 1 つの在りか。Expand では stdin に入力の JSON を渡し、
+// stdout の出力の JSON を読む（E-A11・N-A14）。Procedure の step exec では引数だけを
+// 渡す（N-T3・E-T1）。
 type ExpanderConfig struct {
 	Exec   string
 	Origin core.Origin
@@ -133,12 +139,12 @@ func Load(path string) (*Config, error) {
 	}
 
 	cfg := &Config{Providers: map[string]ProviderConfig{}, Sinks: map[string]SinkConfig{}, SecretBackends: map[string]SinkConfig{},
-		Inputs: map[string]InputConfig{}, Expanders: map[string]ExpanderConfig{}}
-	top := []string{"expanders", "inputs", "listen", "providers", "secret_backends", "sinks"}
+		Inputs: map[string]InputConfig{}, Expanders: map[string]ExpanderConfig{}, Commands: map[string]ExpanderConfig{}}
+	top := []string{"commands", "expanders", "inputs", "listen", "providers", "secret_backends", "sinks"}
 	for _, k := range root.Keys {
 		v := root.Map[k]
 		switch k {
-		case "inputs", "expanders":
+		case "inputs", "expanders", "commands":
 			if v.Kind != yaml.Map {
 				reject(v, k, "マップを書く")
 				continue
@@ -146,7 +152,7 @@ func Load(path string) (*Config, error) {
 			for _, name := range v.Keys {
 				n := v.Map[name]
 				target := k + "." + name
-				want := map[string]string{"inputs": "file", "expanders": "exec"}[k]
+				want := map[string]string{"inputs": "file", "expanders": "exec", "commands": "exec"}[k]
 				if n.Kind != yaml.Map {
 					reject(n, target, "マップを書く")
 					continue
@@ -170,10 +176,18 @@ func Load(path string) (*Config, error) {
 					continue
 				}
 				origin := core.Origin{File: path, Line: n.Line}
-				if k == "inputs" {
+				switch k {
+				case "inputs":
 					cfg.Inputs[name] = InputConfig{File: where, Origin: origin}
-				} else {
+				case "expanders":
 					cfg.Expanders[name] = ExpanderConfig{Exec: where, Origin: origin}
+				default:
+					// 動かすコマンドは絶対パスで書く（PATH で別のものを引かない）。
+					if !filepath.IsAbs(where) {
+						reject(n, target+".exec", "絶対パスを書く（%q が書かれている）", where)
+						continue
+					}
+					cfg.Commands[name] = ExpanderConfig{Exec: where, Origin: origin}
 				}
 			}
 		case "providers", "sinks", "secret_backends":

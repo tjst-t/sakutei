@@ -47,6 +47,8 @@ const (
 	StateHalted    = "halted"
 	StateDone      = "done"
 	StateCancelled = "cancelled"
+	// StateCleared は before_delete の Procedure が走り終わり、対象を消すのを待つ。
+	StateCleared = "cleared"
 )
 
 // Input は Procedure の step の入力。
@@ -71,6 +73,8 @@ type Input struct {
 	// VersionHold はバージョンをまだ受け入れていない provider → 理由。その provider の
 	// 対象の Procedure を起こさず、書く step を進めない（不変条件 23）。
 	VersionHold map[string]string
+	// Lanes はこの cycle の allow の状態（trigger: {policy: …}、E-A9）。
+	Lanes []plan.LaneStatus
 	// Exec が nil なら何も書かない（plan・進めない cycle）。
 	Exec *Exec
 }
@@ -86,6 +90,11 @@ type Exec struct {
 	Reserve func(policies []string, destructive bool) string
 	// Write は書き込みの文脈（secret backend を持つ、E-G2・E-G5）。
 	Write core.WriteContext
+	// UseLane は trigger: {policy: …} の Procedure を起こす前に、allow の枠を 1 使って
+	// Record の marks に書く（E-A9・E-J2）。使えなければ理由を返す。
+	UseLane func(policy string) string
+	// Programs は step exec のコマンドの名前 → 在りか（接続設定の commands、N-T3）。
+	Programs map[string]string
 }
 
 // Output は Procedure の step の結果。
@@ -102,6 +111,53 @@ func Targets(p core.Procedure, g *graph.Graph) []core.ID {
 		return []core.ID{{Type: p.Target.Type, Name: p.Target.ID}}
 	}
 	return g.Select(core.Selection{Type: p.Target.Type, Labels: p.Target.Labels})
+}
+
+// DeleteGuard は、消す対象のうち before_delete の Procedure が走り終わっていないものに、
+// その Procedure の名前を返す関数を返す（E-C3・N-C3）。before_delete の Procedure が
+// 無ければ nil。走り終わった（cleared の）進みが Record にあれば消してよい。
+func DeleteGuard(procs []core.Procedure, runs []record.Run) func(core.ID, map[string]string) []string {
+	var bd []core.Procedure
+	for _, p := range procs {
+		if p.Trigger.Kind == core.TriggerBeforeDelete {
+			bd = append(bd, p)
+		}
+	}
+	if len(bd) == 0 {
+		return nil
+	}
+	cleared := map[string]bool{}
+	for _, r := range runs {
+		if r.State == record.RunCleared {
+			cleared[key(r.Procedure, r.Target)] = true
+		}
+	}
+	return func(id core.ID, labels map[string]string) []string {
+		var out []string
+		for _, p := range bd {
+			if matches(p.Target, id, labels) && !cleared[key(p.Name, id.String())] {
+				out = append(out, p.Name)
+			}
+		}
+		return out
+	}
+}
+
+// matches は対象の選び方が id（ラベルは labels）に当たるか。宣言に無いもの（Range の
+// 中の消すもの）は Range のラベルで選ぶ。
+func matches(t core.ProcTarget, id core.ID, labels map[string]string) bool {
+	if t.Type != id.Type {
+		return false
+	}
+	if t.ID != "" {
+		return t.ID == id.Name
+	}
+	for k, v := range t.Labels {
+		if labels[k] != v {
+			return false
+		}
+	}
+	return true
 }
 
 // Prepare は Procedure が受け持つ field（on_drift の drift_fields、E-F2・E-A5・N-A4）と、
@@ -163,17 +219,27 @@ type engine struct {
 	running map[string]int // Procedure → 済んでいない対象の数（concurrency）
 	starts  map[string][]record.Command
 	cancels map[string][]record.Command
+	lanes   map[string]plan.LaneStatus
+	// laneLeft は plan で、この cycle に起こす Procedure が使ったあとの allow の残り。
+	laneLeft map[string]int
 }
 
 // Run は Procedure ごと・対象ごとに、起こすか・進めるか・halt するか・済んだかを決める。
 // Exec があれば進めて書く。
 func Run(ctx context.Context, in Input) Output {
 	e := &engine{in: in, g: graph.New(in.Resources), running: map[string]int{},
-		starts: map[string][]record.Command{}, cancels: map[string][]record.Command{}}
+		starts: map[string][]record.Command{}, cancels: map[string][]record.Command{},
+		lanes: map[string]plan.LaneStatus{}, laneLeft: map[string]int{}}
+	for _, l := range in.Lanes {
+		e.lanes[l.Policy] = l
+		e.laneLeft[l.Policy] = l.MaxCount - l.Used - l.Admitted
+	}
 	runs := map[string]record.Run{}
 	for _, r := range in.Runs {
 		runs[key(r.Procedure, r.Target)] = r
-		e.running[r.Procedure]++
+		if r.State != record.RunCleared {
+			e.running[r.Procedure]++ // 消すのを待つだけの進みは concurrency に数えない
+		}
 	}
 	if in.Exec != nil {
 		e.commands(runs)
@@ -181,7 +247,7 @@ func Run(ctx context.Context, in Input) Output {
 	procs := map[string]bool{}
 	for _, p := range in.Procedures {
 		procs[p.Name] = true
-		targets := Targets(p, e.g)
+		targets := e.targets(p)
 		seen := map[string]bool{}
 		for _, id := range targets {
 			seen[id.String()] = true
@@ -232,6 +298,47 @@ func Run(ctx context.Context, in Input) Output {
 }
 
 func key(proc, target string) string { return proc + "\x00" + target }
+
+// targets は Procedure の対象。before_delete はこの cycle に消すのを待たせたものだけ。
+func (e *engine) targets(p core.Procedure) []core.ID {
+	if p.Trigger.Kind != core.TriggerBeforeDelete {
+		return Targets(p, e.g)
+	}
+	var out []core.ID
+	for _, c := range e.in.Changes {
+		if contains(c.BeforeDelete, p.Name) {
+			out = append(out, c.ID)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].String() < out[j].String() })
+	return out
+}
+
+// deletePending は対象を消す操作がまだ残っているか（消して確かめていない）。観測できない
+// 対象は残っているとみる（不変条件 3）。
+func (e *engine) deletePending(id core.ID) bool {
+	for _, c := range e.in.Changes {
+		if c.ID != id {
+			continue
+		}
+		switch c.Op {
+		case plan.Delete, plan.Prune:
+			return c.Outcome != plan.OutcomeOK
+		case plan.Unknown, plan.Converging:
+			return true
+		}
+	}
+	return false
+}
+
+func contains(list []string, s string) bool {
+	for _, x := range list {
+		if x == s {
+			return true
+		}
+	}
+	return false
+}
 
 func scope(proc, target string) string { return "procedure " + proc + " " + target }
 
@@ -292,18 +399,37 @@ type run struct {
 	st      plan.RunStatus
 	desired core.Fields
 	labels  map[string]string
+	// switched は失敗して rollback の step に移った（同じ cycle に続けて進める）。
+	switched bool
 }
 
 func (e *engine) one(ctx context.Context, p core.Procedure, id core.ID, r *record.Run) {
 	x := &run{e: e, p: p, target: id, r: r}
 	if res := e.g.Resource(id); res != nil {
 		x.desired, x.labels = res.Fields, res.Labels
+	} else {
+		for _, c := range e.in.Changes {
+			if c.ID == id {
+				x.labels = c.Labels() // 宣言に無いもの（Range のラベル）
+			}
+		}
 	}
 	x.st = plan.RunStatus{Procedure: p.Name, Target: id.String(), Steps: len(p.Steps), Labels: x.labels}
+	if p.Disruption != nil {
+		x.st.Disruption = p.Disruption.String()
+	}
 	if !x.decide(ctx) {
 		return
 	}
 	e.out.Runs = append(e.out.Runs, x.st)
+}
+
+// steps は今流している step の並び（rollback の最中なら rollback の step）。
+func (x *run) steps() []core.Step {
+	if x.r != nil && x.r.Rollback {
+		return x.p.Rollback
+	}
+	return x.p.Steps
 }
 
 // decide は 1 つの Procedure・対象を進める。出すものが無ければ false。
@@ -312,8 +438,13 @@ func (x *run) decide(ctx context.Context) bool {
 	if x.r != nil {
 		x.st.RunID, x.st.State = x.r.RunID, StateRunning
 		x.st.Step, x.st.StepName = x.r.Step+1, x.r.StepName
+		x.st.Rollback, x.st.Steps = x.r.Rollback, len(x.steps())
 		if cs := e.cancels[x.r.RunID]; len(cs) > 0 && e.in.Exec != nil {
 			return x.cancel(cs)
+		}
+		if x.r.State == record.RunCleared {
+			x.cleared()
+			return true
 		}
 		if x.r.State == record.RunHalted {
 			if !x.resume() {
@@ -322,7 +453,8 @@ func (x *run) decide(ctx context.Context) bool {
 		} else if x.r.Sending != nil {
 			// 前の cycle が送る途中で止まった。送れたか分からないので二度送らない
 			// （不変条件 16、E-A2・N-A2・E-K5）。
-			s := x.p.Steps[min(x.r.Sending.Step, len(x.p.Steps)-1)]
+			steps := x.steps()
+			s := steps[min(x.r.Sending.Step, len(steps)-1)]
 			x.halt(fmt.Sprintf("step %s（%s）を送る途中で止まった。送れたか分からないので送り直さない", s.Name, x.r.Sending.Op), true)
 			x.e.audit(record.Entry{Kind: "procedure.interrupted", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.r.Target,
 				Step: s.Name, Op: x.r.Sending.Op, Result: "halted"})
@@ -364,6 +496,15 @@ func (x *run) maybeStart(ctx context.Context) bool {
 		if cmd == nil {
 			return false
 		}
+	case core.TriggerBeforeDelete:
+		// 収束が消すのを待たせた対象だけ（e.targets）。
+		x.st.Waiting = "消す前に走らせる"
+	case core.TriggerPolicy:
+		// allow が開いて枠が残るときだけ（下で枠を使う）。閉じている間・この Policy の組に
+		// allow が無いときは対象を出さない（allow の状態は Result の lanes に出る）。
+		if l, ok := e.lanes[x.p.Trigger.Policy]; !ok || !l.Open || e.laneLeft[l.Policy] < 1 {
+			return false
+		}
 	}
 	x.st.State = StateStart
 	// 済んでいれば起こさない（Record を失っても二度走らない、不変条件 18、E-A9）。
@@ -373,6 +514,13 @@ func (x *run) maybeStart(ctx context.Context) bool {
 				e.audit(record.Entry{Kind: "procedure.start", Procedure: x.p.Name, Resource: x.target.String(), By: by,
 					Result: "skipped", Reason: "done_when が真（済んでいる）"})
 				e.removeCommand(*cmd)
+			}
+			if x.p.Trigger.Kind == core.TriggerBeforeDelete {
+				x.clear("done_when が真なので起こさない", false)
+				return true
+			}
+			if x.p.Trigger.Kind == core.TriggerPolicy {
+				return false // 済んだ対象は枠の一覧に出さない
 			}
 			x.st.State, x.st.Waiting, x.st.Reason = StateDone, "", "done_when が真なので起こさない"
 			return true
@@ -392,24 +540,74 @@ func (x *run) maybeStart(ctx context.Context) bool {
 		x.st.Waiting = fmt.Sprintf("concurrency %d：ほかの対象の Procedure が済むのを待つ", x.p.Concurrency)
 		return true
 	}
+	var lane string
+	if x.p.Trigger.Kind == core.TriggerPolicy {
+		// allow の枠を起こす直前に使い、失敗しても戻さない（E-A9・E-J2）。
+		if why := x.useLane(); why != "" {
+			x.st.Waiting = why
+			return true
+		}
+		lane = x.p.Trigger.Policy
+	}
 	e.running[x.p.Name]++
 	if e.in.Exec == nil {
 		x.st.Step, x.st.StepName = 1, x.p.Steps[0].Name
 		x.st.Waiting = "起こす（step " + x.p.Steps[0].Name + " から）"
+		if lane != "" {
+			x.st.Waiting += "。allow " + lane + " の枠を 1 使う"
+		}
 		return true
 	}
 	x.r = &record.Run{Procedure: x.p.Name, Target: x.target.String(), RunID: runID(x.p.Name, x.target, e.in.Now, e.in.Cycle),
-		StartedAt: e.in.Now, StartedBy: by, StepName: x.p.Steps[0].Name, StepStartedAt: e.in.Now, State: record.RunRunning}
+		StartedAt: e.in.Now, StartedBy: by, StepName: x.p.Steps[0].Name, StepStartedAt: e.in.Now, State: record.RunRunning, Lane: lane}
 	x.st.State, x.st.RunID, x.st.Step, x.st.StepName, x.st.Waiting = StateRunning, x.r.RunID, 1, x.r.StepName, ""
 	if !x.save() {
 		return true
 	}
-	e.audit(record.Entry{Kind: "procedure.start", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.target.String(), By: by, Result: "ok"})
+	e.audit(record.Entry{Kind: "procedure.start", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.target.String(), By: by,
+		Policies: nonEmpty(lane), Result: "ok"})
 	if cmd != nil {
 		e.removeCommand(*cmd)
 	}
 	x.advance(ctx)
 	return true
+}
+
+func nonEmpty(s string) []string {
+	if s == "" {
+		return nil
+	}
+	return []string{s}
+}
+
+// useLane は trigger: {policy: …} の allow の枠を 1 使う。使えなければ理由を返す。
+func (x *run) useLane() string {
+	e := x.e
+	name := x.p.Trigger.Policy
+	l := e.lanes[name]
+	if e.laneLeft[name] < 1 {
+		return fmt.Sprintf("allow %s の max_count %d を使い切った", name, l.MaxCount)
+	}
+	if e.in.Exec != nil {
+		if e.in.Exec.UseLane == nil {
+			return "allow の枠を使えない"
+		}
+		if why := e.in.Exec.UseLane(name); why != "" {
+			return why
+		}
+	}
+	e.laneLeft[name]--
+	return ""
+}
+
+// laneOpen は allow の枠で起こした Procedure で、その allow が今も開いているか。開いて
+// いれば書く step を通常の budget に数えない（宣言した作業、E-J2）。
+func (x *run) laneOpen() bool {
+	if x.r == nil || x.r.Lane == "" {
+		return false
+	}
+	l, ok := x.e.lanes[x.r.Lane]
+	return ok && l.Open
 }
 
 func runID(proc string, target core.ID, now time.Time, cycle uint64) string {
@@ -459,35 +657,47 @@ func (x *run) save() bool {
 }
 
 // advance は step を進められるだけ進める。待つ step・承認・書く step の失敗で止まる。
+// rollback の最中は、Procedure の timeout・done_when・invariant を見ずに rollback の
+// step を流し終え、halt する（E-F2）。
 func (x *run) advance(ctx context.Context) {
 	e := x.e
 	for i := 0; ; i++ {
-		if i > len(x.p.Steps)+1 {
+		if i > len(x.p.Steps)+len(x.p.Rollback)+2 {
 			return // step の数より多く回らない（念のため）
 		}
-		if x.p.Timeout > 0 && !e.in.Now.Before(x.r.StartedAt.Add(x.p.Timeout)) {
-			x.halt(fmt.Sprintf("Procedure の timeout %s を過ぎた", x.p.Timeout), false)
-			return
-		}
-		// 済んだかは観測で決める。不明は済んでいない（不変条件 18）。
-		if x.p.DoneWhen != "" {
-			if t, _ := x.eval(ctx, x.p.DoneWhen); t == core.TriTrue {
-				x.done("done_when が真")
+		steps := x.steps()
+		if x.r.Rollback {
+			if x.r.Step >= len(steps) {
+				x.halt(fmt.Sprintf("失敗した（%s）。on_failure の rollback を流し終えた", x.r.Failure), false)
+				return
+			}
+		} else {
+			if x.p.Timeout > 0 && !e.in.Now.Before(x.r.StartedAt.Add(x.p.Timeout)) {
+				if x.fail(fmt.Sprintf("Procedure の timeout %s を過ぎた", x.p.Timeout), false) {
+					continue
+				}
+				return
+			}
+			// 済んだかは観測で決める。不明は済んでいない（不変条件 18）。
+			if x.p.DoneWhen != "" {
+				if t, _ := x.eval(ctx, x.p.DoneWhen); t == core.TriTrue {
+					x.finish("done_when が真")
+					return
+				}
+			}
+			if x.r.Step >= len(steps) {
+				if x.p.DoneWhen == "" {
+					x.finish("step が全部済んだ")
+					return
+				}
+				x.st.Step, x.st.StepName = len(steps), steps[len(steps)-1].Name
+				x.st.Waiting = fmt.Sprintf("done_when %q が真になるのを待つ", x.p.DoneWhen)
 				return
 			}
 		}
-		if x.r.Step >= len(x.p.Steps) {
-			if x.p.DoneWhen == "" {
-				x.done("step が全部済んだ")
-				return
-			}
-			x.st.Step, x.st.StepName = len(x.p.Steps), x.p.Steps[len(x.p.Steps)-1].Name
-			x.st.Waiting = fmt.Sprintf("done_when %q が真になるのを待つ", x.p.DoneWhen)
-			return
-		}
-		s := x.p.Steps[x.r.Step]
+		s := steps[x.r.Step]
 		x.st.Step, x.st.StepName = x.r.Step+1, s.Name
-		if x.p.Invariant != "" {
+		if x.p.Invariant != "" && !x.r.Rollback {
 			if t, note := x.eval(ctx, x.p.Invariant); t != core.TriTrue {
 				x.st.Waiting = fmt.Sprintf("invariant %q が %s%s", x.p.Invariant, t, note)
 				return
@@ -502,14 +712,45 @@ func (x *run) advance(ctx context.Context) {
 			}
 		}
 		if !x.step(ctx, s) {
+			if x.switched {
+				x.switched = false
+				continue
+			}
 			return
 		}
 	}
 }
 
+// fail は失敗を扱う。on_failure の rollback があれば rollback の step に移り（同じ cycle に
+// 続けて進めるなら true）、無ければ（rollback の最中なら）halt する（E-F2）。送る途中で
+// 止まった（送れたか分からない）ときは fail でなく halt にし、人が決める（不変条件 16）。
+func (x *run) fail(reason string, resumable bool) bool {
+	e := x.e
+	if len(x.p.Rollback) == 0 || x.r.Rollback {
+		x.halt(reason, resumable)
+		return false
+	}
+	x.st.Reason = reason
+	if e.in.Exec == nil {
+		x.st.Rollback, x.st.Waiting = true, fmt.Sprintf("失敗する（%s）。on_failure の rollback を流す", reason)
+		return false
+	}
+	x.r.Rollback, x.r.Failure, x.r.Sending = true, reason, nil
+	x.r.Step, x.r.StepName, x.r.StepStartedAt = 0, x.p.Rollback[0].Name, e.in.Now
+	x.st.Rollback, x.st.Steps, x.st.Passed = true, len(x.p.Rollback), nil
+	x.st.Step, x.st.StepName, x.st.Waiting, x.st.Error = 1, x.r.StepName, "", ""
+	if !x.save() {
+		return false
+	}
+	e.audit(record.Entry{Kind: "procedure.rollback", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.r.Target, Reason: reason, Result: "ok"})
+	x.switched = true
+	return true
+}
+
 // next は今の step を済ませて次の step へ進め、書く。
 func (x *run) next(result string) bool {
-	s := x.p.Steps[x.r.Step]
+	steps := x.steps()
+	s := steps[x.r.Step]
 	x.st.Passed = append(x.st.Passed, s.Name)
 	if x.e.in.Exec == nil {
 		return false // plan は 1 step 先までしか見ない
@@ -517,8 +758,8 @@ func (x *run) next(result string) bool {
 	x.r.Step++
 	x.r.StepStartedAt = x.e.in.Now
 	x.r.StepName = ""
-	if x.r.Step < len(x.p.Steps) {
-		x.r.StepName = x.p.Steps[x.r.Step].Name
+	if x.r.Step < len(steps) {
+		x.r.StepName = steps[x.r.Step].Name
 	}
 	if !x.save() {
 		return false
@@ -569,15 +810,16 @@ func (x *run) step(ctx context.Context, s core.Step) bool {
 			x.r.Policies = append(x.r.Policies, t)
 		}
 		return x.next("ok")
-	case core.StepApply, core.StepInvoke:
+	case core.StepApply, core.StepInvoke, core.StepExec:
 		return x.write(ctx, s)
 	}
 	return false
 }
 
+// timedOut は step の timeout を過ぎたら失敗にする。rollback に移れば x.switched。
 func (x *run) timedOut(s core.Step, since time.Time) bool {
 	if s.Timeout > 0 && !x.e.in.Now.Before(since.Add(s.Timeout)) {
-		x.halt(fmt.Sprintf("step %s の timeout %s を過ぎた", s.Name, s.Timeout), false)
+		x.fail(fmt.Sprintf("step %s の timeout %s を過ぎた", s.Name, s.Timeout), false)
 		return true
 	}
 	return false
@@ -605,10 +847,10 @@ func (x *run) gate(s core.Step) bool {
 		}
 		return x.next("approved")
 	case approval.Rejected:
-		x.halt(fmt.Sprintf("step %s の承認 %s を %s が拒否した", s.Name, id, strings.Join(st.RejectedBy, "・")), false)
+		x.fail(fmt.Sprintf("step %s の承認 %s を %s が拒否した", s.Name, id, strings.Join(st.RejectedBy, "・")), false)
 		return false
 	case approval.Expired:
-		x.halt(fmt.Sprintf("step %s の承認 %s の期限が切れた", s.Name, id), false)
+		x.fail(fmt.Sprintf("step %s の承認 %s の期限が切れた", s.Name, id), false)
 		return false
 	case approval.Pending:
 		x.st.Waiting = fmt.Sprintf("sakutei approve %s（%s）", id, st.Summary())
@@ -627,7 +869,11 @@ func (x *run) request(id, kind, step string, rules []record.Rule, timeout time.D
 	if e.in.Exec == nil {
 		return
 	}
-	req := record.ApprovalRequest{ID: id, Kind: kind, Subject: fmt.Sprintf("Procedure %s %s step %s", x.p.Name, x.r.Target, step),
+	subject := fmt.Sprintf("Procedure %s %s step %s", x.p.Name, x.r.Target, step)
+	if d := x.p.Disruption; d != nil && kind == "gate" {
+		subject += "（" + d.String() + "）" // 止める作業の見積もりと影響を承認者に見せる（E-J8）
+	}
+	req := record.ApprovalRequest{ID: id, Kind: kind, Subject: subject,
 		Applicant: x.r.StartedBy, Rules: rules, CreatedAt: e.in.Now, State: record.RequestPending}
 	if timeout > 0 {
 		exp := e.in.Now.Add(timeout)
@@ -661,7 +907,7 @@ func (x *run) write(ctx context.Context, s core.Step) bool {
 		r.ID.Name = core.Substitute(r.ID.Name, x.target.Name, x.desired)
 		f, err := x.fields(r)
 		if err != nil {
-			x.halt(fmt.Sprintf("step %s の宣言: %v", s.Name, err), false)
+			x.fail(fmt.Sprintf("step %s の宣言: %v", s.Name, err), false)
 			return false
 		}
 		r.Fields = f
@@ -679,7 +925,7 @@ func (x *run) write(ctx context.Context, s core.Step) bool {
 		// Schema が壊すとした field の変更も壊す変更に数える（§3.3、不変条件 9）。
 		destructive = c.Op == plan.Delete || c.Replace || len(plan.DestructiveFields(c, ks)) > 0
 		x.st.Waiting = fmt.Sprintf("Apply する: %s %s", c.Op, target)
-		if e.in.Exec == nil {
+		if !x.notify(s) || e.in.Exec == nil {
 			return false
 		}
 		return x.send(ctx, s, "apply", destructive, func(w core.WriteContext) error {
@@ -687,14 +933,17 @@ func (x *run) write(ctx context.Context, s core.Step) bool {
 		}, target)
 	}
 	target = x.target
+	if s.Kind == core.StepExec {
+		return x.exec(ctx, s)
+	}
 	inv, _ := e.in.Readers[target.Provider()].(core.Invoker)
 	if inv == nil {
-		x.halt(fmt.Sprintf("provider %q は一回きりの操作を持たない", target.Provider()), false)
+		x.fail(fmt.Sprintf("provider %q は一回きりの操作を持たない", target.Provider()), false)
 		return false
 	}
 	spec, ok := inv.Ops(target.Kind())[s.Op]
 	if !ok {
-		x.halt(fmt.Sprintf("provider %q の type %q に操作 %q が無い", target.Provider(), target.Kind(), s.Op), false)
+		x.fail(fmt.Sprintf("provider %q の type %q に操作 %q が無い", target.Provider(), target.Kind(), s.Op), false)
 		return false
 	}
 	destructive = spec.Destructive
@@ -706,7 +955,7 @@ func (x *run) write(ctx context.Context, s core.Step) bool {
 		args[k] = v
 	}
 	x.st.Waiting = fmt.Sprintf("送る: %s %s", s.Op, target)
-	if e.in.Exec == nil {
+	if !x.notify(s) || e.in.Exec == nil {
 		return false
 	}
 	pinv, _ := e.in.Exec.Providers[target.Provider()].(core.Invoker)
@@ -715,17 +964,77 @@ func (x *run) write(ctx context.Context, s core.Step) bool {
 	}, target)
 }
 
+// exec は外のコマンドを 1 回動かす step（N-T3・E-T1）。何を変えるかコアには分からない
+// ので、budget の壊す変更に数える。
+func (x *run) exec(ctx context.Context, s core.Step) bool {
+	e := x.e
+	args := make([]string, len(s.CommandArgs))
+	for i, a := range s.CommandArgs {
+		args[i] = core.Substitute(a, x.target.Name, x.desired)
+	}
+	x.st.Waiting = fmt.Sprintf("動かす: %s", strings.Join(append([]string{s.Command}, args...), " "))
+	if !x.notify(s) || e.in.Exec == nil {
+		return false
+	}
+	path, ok := e.in.Exec.Programs[s.Command]
+	if !ok {
+		x.fail(fmt.Sprintf("step %s: コマンド %q が接続設定の commands に無い", s.Name, s.Command), false)
+		return false
+	}
+	env := []string{"SAKUTEI_PROCEDURE=" + x.p.Name, "SAKUTEI_RUN_ID=" + x.r.RunID, "SAKUTEI_STEP=" + s.Name, "SAKUTEI_TARGET=" + x.target.String()}
+	return x.send(ctx, s, "exec "+s.Command, true, func(core.WriteContext) error {
+		return RunCommand(ctx, path, args, env, s.Timeout)
+	}, x.target)
+}
+
+// notify は disruption を宣言した Procedure の書く step の前に、Event Disruption を出して
+// notify_before だけ待つ（E-J8・E-H6・N-J8）。知らせた cycle には書かない（Event は
+// cycle の終わりに積むので、書く前に届くように次の cycle から）。書いてよければ true。
+func (x *run) notify(s core.Step) bool {
+	e := x.e
+	d := x.p.Disruption
+	if d == nil || x.r == nil || x.r.Rollback {
+		return true
+	}
+	if x.r.Notified == nil {
+		x.st.Waiting = fmt.Sprintf("止める前に Event Disruption を出す（%s）", d)
+		if e.in.Exec == nil {
+			return false
+		}
+		now := e.in.Now
+		x.r.Notified = &now
+		if !x.save() {
+			x.r.Notified = nil
+			return false
+		}
+		e.audit(record.Entry{Kind: "procedure.disruption", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.r.Target, Step: s.Name,
+			Reason: d.String(), Result: "ok"})
+		x.st.Notice = fmt.Sprintf("%s: step %s から止める（%s）", x.r.RunID, s.Name, d)
+		x.st.Waiting = fmt.Sprintf("Event Disruption を出した。%s から step %s を進める", now.Add(d.NotifyBefore).Format(time.RFC3339), s.Name)
+		if d.NotifyBefore == 0 {
+			x.st.Waiting = fmt.Sprintf("Event Disruption を出した。次の cycle から step %s を進める", s.Name)
+		}
+		return false
+	}
+	if at := x.r.Notified.Add(d.NotifyBefore); e.in.Now.Before(at) {
+		x.st.Waiting = fmt.Sprintf("Event Disruption を出した。%s から step %s を進める（notify_before %s）", at.Format(time.RFC3339), s.Name, d.NotifyBefore)
+		return false
+	}
+	return true
+}
+
 // send は送信中の記録を先に書いてから送る（不変条件 16）。critical でない apply は
-// 冪等なので記録を書かない。
+// 冪等なので記録を書かない。allow の枠で起こした Procedure は、allow が開いている間は
+// 通常の budget に数えない（E-J2）。
 func (x *run) send(ctx context.Context, s core.Step, op string, destructive bool, f func(core.WriteContext) error, target core.ID) bool {
 	e := x.e
-	if e.in.Exec.Reserve != nil {
+	if e.in.Exec.Reserve != nil && !x.laneOpen() {
 		if why := e.in.Exec.Reserve(x.policies(), destructive); why != "" {
 			x.st.Waiting = why
 			return false
 		}
 	}
-	mark := s.Kind == core.StepInvoke || s.Critical
+	mark := s.Kind == core.StepInvoke || s.Kind == core.StepExec || s.Critical
 	if mark {
 		x.r.Sending = &record.Sending{Step: x.r.Step, Op: op, At: e.in.Now}
 		if !x.save() {
@@ -734,10 +1043,7 @@ func (x *run) send(ctx context.Context, s core.Step, op string, destructive bool
 		}
 	}
 	err := f(e.in.Exec.Write)
-	kind := "procedure.invoke"
-	if s.Kind == core.StepApply {
-		kind = "procedure.apply"
-	}
+	kind := "procedure." + s.Kind.String()
 	en := record.Entry{Kind: kind, Procedure: x.p.Name, Run: x.r.RunID, Resource: target.String(), Step: s.Name, Op: op, Policies: x.policies()}
 	switch {
 	case err == nil:
@@ -760,7 +1066,7 @@ func (x *run) send(ctx context.Context, s core.Step, op string, destructive bool
 		en.Result, en.Error = "error", err.Error()
 		e.audit(en)
 		x.st.Error = err.Error()
-		x.halt(fmt.Sprintf("step %s が失敗した（送れたか分からない）: %v", s.Name, err), true)
+		x.fail(fmt.Sprintf("step %s が失敗した（送れたか分からない）: %v", s.Name, err), true)
 		return false
 	}
 }
@@ -793,7 +1099,8 @@ func (x *run) halt(reason string, resumable bool) {
 	}
 	x.r.State, x.r.Reason = record.RunHalted, reason
 	if resumable {
-		x.r.Resume = x.r.RunID + "-resume-" + x.p.Steps[min(x.r.Step, len(x.p.Steps)-1)].Name
+		steps := x.steps()
+		x.r.Resume = x.r.RunID + "-resume-" + steps[min(x.r.Step, len(steps)-1)].Name
 	}
 	if !x.save() {
 		return
@@ -859,6 +1166,49 @@ func (x *run) resume() bool {
 	return true
 }
 
+// finish は Procedure が済んだ。before_delete なら対象を消すのを待つ（cleared）。
+func (x *run) finish(why string) {
+	if x.p.Trigger.Kind == core.TriggerBeforeDelete {
+		x.clear(why, true)
+		return
+	}
+	x.done(why)
+}
+
+// clear は before_delete の Procedure が走り終わった印を Record に書く。次の cycle から
+// 収束が対象を消す（E-C3・N-C3）。running は進みが concurrency に数えてあるか。
+func (x *run) clear(why string, running bool) {
+	e := x.e
+	x.st.State, x.st.Waiting, x.st.Reason, x.st.Cleared = StateCleared, "", why+"。対象を消すのを待つ", true
+	if e.in.Exec == nil {
+		return
+	}
+	if x.r == nil {
+		x.r = &record.Run{Procedure: x.p.Name, Target: x.target.String(), RunID: runID(x.p.Name, x.target, e.in.Now, e.in.Cycle),
+			StartedAt: e.in.Now, StepStartedAt: e.in.Now, Step: len(x.p.Steps)}
+		x.st.RunID = x.r.RunID
+	}
+	x.r.State, x.r.Sending = record.RunCleared, nil
+	if !x.save() {
+		return
+	}
+	if running {
+		e.running[x.p.Name]--
+	}
+	e.audit(record.Entry{Kind: "procedure.cleared", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.r.Target, Reason: why, Result: "ok"})
+}
+
+// cleared は走り終わった before_delete の Procedure の、対象を消すのを待つ cycle。消えた
+// （消すのをやめた）なら済んだにして Record から消す。
+func (x *run) cleared() {
+	x.st.State = StateCleared
+	if x.e.deletePending(x.target) {
+		x.st.Reason = "走り終わった。対象を消すのを待つ"
+		return
+	}
+	x.done("対象を消した（消すのをやめた）")
+}
+
 func (x *run) done(why string) {
 	e := x.e
 	x.st.State, x.st.Waiting = StateDone, ""
@@ -870,7 +1220,9 @@ func (x *run) done(why string) {
 		e.out.Errors = append(e.out.Errors, "済んだ Procedure の進みを消せない: "+err.Error())
 		return
 	}
-	e.running[x.p.Name]--
+	if x.r.State != record.RunCleared {
+		e.running[x.p.Name]--
+	}
 	e.audit(record.Entry{Kind: "procedure.done", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.r.Target, Reason: why, Result: "ok"})
 }
 
@@ -880,7 +1232,9 @@ func (x *run) cancel(cs []record.Command) bool {
 		e.out.Errors = append(e.out.Errors, "取り消した Procedure の進みを消せない: "+err.Error())
 		return true
 	}
-	e.running[x.p.Name]--
+	if x.r.State != record.RunCleared {
+		e.running[x.p.Name]--
+	}
 	for _, c := range cs {
 		e.audit(record.Entry{Kind: "procedure.cancel", Procedure: x.p.Name, Run: x.r.RunID, Resource: x.r.Target, By: c.By, Reason: c.Reason, Result: "ok"})
 		e.removeCommand(c)

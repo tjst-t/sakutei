@@ -464,8 +464,6 @@ type Policy struct {
 
 **役割。** 非冪等な操作・多段の作業・人の作業を、cycle をまたいで 1 step ずつ進める。v2 の単純 Task・多相 Task・Workflow・manual は、すべてこれにまとめる。進捗は Record に置き、「完了」は観測で決める。
 
-下の例のうち、`trigger: {policy: …}`・`disruption`・`on_failure` の rollback は未実装（§8.1）。いまの `trigger` は `on_drift` と `manual`、`on_failure` は `halt` だけ。
-
 ```yaml
 procedures:
   - name: bmc-fw
@@ -494,7 +492,7 @@ procedures:
     timeout: 6h
 
   - name: os-install
-    trigger: {policy: decommission-rack-3}   # allow が開いたときだけ、対象ごとに枠を 1 使う（未実装）
+    trigger: {policy: decommission-rack-3}   # allow が開いたときだけ、対象ごとに枠を 1 使う
     target: {type: bmc/system, select: {labels: {rack: "3"}}}
     steps:
       - apply: {type: bmc/virtual-media, id: "{target}/cd", fields: {image: "http://192.0.2.5/os.iso"}}
@@ -517,31 +515,50 @@ procedures:
   - name: gateway-upgrade
     target: {type: cli/device, id: gw1}
     trigger: manual                       # sakutei start gateway-upgrade で起動する
-    disruption: {estimate: 15m, affects: "拠点 a の外向き通信", notify_before: 30m}   # 未実装
+    disruption: {estimate: 15m, affects: "拠点 a の外向き通信", notify_before: 30m}
     steps:
       - wait: {when: 'observe(metrics/series/mq/upstream_queue).value < 100', timeout: 2h}
       - gate: {approval: {quorum: {n: 1, of: [alice]}}}
       - policy: {select: {labels: {site: a}}, mode: report}   # この Procedure の間だけ効く
       - invoke: {op: upgrade}
       - wait: {for: 10m}
+
+  - name: db-final-backup
+    target: {type: app/volume, select: {labels: {tier: db}}}
+    trigger: before_delete                # 消す前に走り終わるまで、収束はその対象を消さない
+    steps:
+      - exec: {command: pg-backup, args: ["{target}"], timeout: 1h}   # 在りかは接続設定の commands
+
+  - name: app-schema
+    target: {type: app/schema, id: main}
+    trigger: on_drift
+    drift_fields: [revision]
+    steps:
+      - invoke: {op: migrate}
+    done_when: 'observe(app/schema/main).revision == desired.revision'
+    on_failure:
+      rollback:                           # 失敗したら流してから halt する
+        - invoke: {op: restore_snapshot}
 ```
 
 ```go
 type Procedure struct {
     Name         string
     Target       ProcTarget       // {Type; ID; Labels}（intent では id か select: {labels: …}）
-    Trigger      Trigger          // {Kind: OnDrift | Manual; Fields}。Policy(name)・BeforeDelete は未実装
+    Trigger      Trigger          // {Kind: OnDrift | Manual | Policy | BeforeDelete; Fields; Policy}
     Precondition, DoneWhen, Invariant string // 書いたままの式。{target} を置き換えてから Condition として読む
     Steps        []Step
     Concurrency  int              // 既定 1
     Timeout      time.Duration
-    // OnFailure（rollback の step）・Disruption は未実装。on_failure は halt だけ
+    Rollback     []Step           // on_failure の rollback の step。空なら halt するだけ
+    Disruption   *Disruption      // {Estimate; Affects; NotifyBefore}
 }
 type Step struct {
     Name     string
-    Kind     StepKind             // Apply | Invoke | Manual | Wait | Gate | Policy（Exec は未実装）
+    Kind     StepKind             // Apply | Invoke | Exec | Manual | Wait | Gate | Policy
     Apply    *Resource
     Op       string; Args Fields
+    Command  string; CommandArgs []string   // exec
     Instruction, URL string
     When     string; For time.Duration; Timeout time.Duration
     SkipIf   string; Critical bool
@@ -554,14 +571,14 @@ type Step struct {
 | `target` | 対象の type・ID・選び方。`{target}` と `desired.field` で step に差し込む | E-A5・N-J3 |
 | `trigger: on_drift` | 指定した field がずれたら、対象ごとに 1 回起動する。同じ対象に未完了の Procedure は 1 つだけ | E-F2・E-A6・N-F2・E-G8 |
 | `drift_fields` は収束ループで Apply しない | Procedure が受け持つ field は、収束ループが Apply せず、Procedure を起動するだけ | E-F2・E-A5・N-A4 |
-| `trigger: {policy: 名前}` | その Policy の allow が開いたときだけ起動し、枠を使う。**未実装**（§8.1） | E-A9・N-A12 |
-| `trigger: before_delete` | 削除の前に Procedure を挟む（最後のバックアップ）。**未実装**（§8.1） | E-C3・N-C3 |
+| `trigger: {policy: 名前}` | その Policy の allow が開いたときだけ起動し、枠を使う。決まりは次のとおり：<br>・名前は allow の Policy（ほかは reject する）。`done_when` が要る（済んだ対象に枠を使って起こし直さない。Record を失っても二度走らない）。<br>・allow が開いていて枠が残るときだけ、対象ごとに起こす直前に枠を 1 使い、Record の marks（`lanes`）に書く。失敗しても戻さない。収束の変更と同じ枠を数える。閉じている間・使い切ったあとは、対象を結果に出さない（allow の状態は `lanes` に出る）。<br>・枠で起こした Procedure の書く step は、allow が開いている間は通常の budget に数えない（宣言した作業）。閉じたあとは通常の budget で数える | E-A9・N-A12 |
+| `trigger: before_delete` | 削除の前に Procedure を挟む（最後のバックアップ）。決まりは次のとおり：<br>・対象は、収束が消す（`ensure: absent` の宣言と、prune する宣言に無いもの）もののうち、`target` に当たるもの。宣言に無いものは Range のラベルで選ぶ。<br>・消すことがほかの理由（承認待ち・report・window の外・依存・budget の前の判定）で止まっていない cycle にだけ起こす。その cycle は消さない（Change の `before_delete`）。<br>・step が全部済む（`done_when` があれば真になる）と、走り終わった印（`cleared`）を Record の runs/ に置き、次の cycle から消す。消えた（消すのをやめた）ことを確かめたら印を片づける。観測できない間は残す。<br>・halt したら対象を消さない（halt した対象に触らない）。`sakutei cancel` で片づければ、次に消すときにもう一度走らせる | E-C3・N-C3 |
 | `trigger: manual` | 人が `sakutei start` で起動する | N-F4・N-K8・N-D4 |
 | 定期の起動は持たない | 定期の仕事は Resource の古さとして書く（例：`backup/job` の `max_age: 24h`） | N-J10・N-C4・N-C5・N-H7 |
 | `precondition` | 始める前の条件 | E-A8 |
 | step `apply` | Resource を Apply して進む | E-A3・E-A8・N-B10 |
 | step `invoke` | 一回きりの操作。送る前に送信中の記録を Record に書く。再開時に記録があれば、送らずに止める | E-A2・N-A2・N-A11・N-D4・N-E2・N-D9 |
-| step `exec` | 外のコマンド（playbook など）を 1 回動かす。**未実装**（§8.1） | N-T3・E-T1 |
+| step `exec` | 外のコマンド（playbook など）を 1 回動かす。決まりは次のとおり：<br>・在りかは接続設定の `commands.<名前>.exec` に絶対パスで書く。intent は名前と引数（`args`。`{target}`・`{desired.<field>}` を置き換える）だけ。シェルを通さない。<br>・Sakutei と同じホストで、同じ利用者の権限で動かす（sudo・ssh はしない。要ればコマンドの中で）。環境は `PATH`・`HOME`・`LANG`・`TZ` と `SAKUTEI_PROCEDURE`・`SAKUTEI_RUN_ID`・`SAKUTEI_STEP`・`SAKUTEI_TARGET` だけ。stdin は空。<br>・`timeout`（既定 10m）を過ぎたら止めて失敗にする。cycle はコマンドが終わるまで待つ。<br>・stdout・stderr は読まずに捨てる。Record・audit・Event・結果には終了コードだけを残す（出力に秘密が混じっても外に出さない）。<br>・invoke と同じく、動かす前に送信中の記録を書く。動かせなかった（無い・実行できない）なら次の cycle に動かし直す。動かしたあとの失敗・時間切れ・途中で止まったものは二度動かさない。<br>・何を変えるかコアには分からないので、budget の壊す変更に数える | N-T3・E-T1 |
 | step `manual` | 人の作業。観測で完了にし、人の「やった」は完了の根拠にしない | E-A6・E-Q3・N-A5・N-Q4・N-B19 |
 | step `wait` | `when`（条件）か `for`（時間）を待つ。不明なら待つ | E-A8・N-B11・N-F6・N-G5・N-R4 |
 | step `gate` | 承認を待つ。型は Policy の approval と同じ | E-A5・E-L2・E-J8 |
@@ -571,8 +588,8 @@ type Step struct {
 | `done_when` | 完了したかを観測で決める。Record を失っても二度走らない | E-A9・E-A6・E-F2 |
 | `invariant` | step を進める前に毎回確認する、集合の条件 | N-B16・N-F4・N-B18・N-J3 |
 | `concurrency` | 同時に進める対象の数（ローリング） | N-J3・N-E2・N-A4 |
-| `on_failure` | halt する（既定）か、rollback の step を流す。**rollback は未実装**（§8.1） | E-F2 |
-| `disruption` | 全体を止める作業の見積もりと影響を gate に見せ、止める前に Event `Disruption` を出す。**未実装**（§8.1） | E-J8・E-H6・N-J8 |
+| `on_failure` | halt する（既定）か、`{rollback: [step…]}` の step を流してから halt する。決まりは次のとおり：<br>・失敗は、書く step の失敗（送れたか分からない）・step の timeout・gate の拒否と期限切れ・Procedure の timeout・step の宣言の誤り。<br>・失敗した cycle から rollback の step を流す（進みは Record の runs/ の `rollback`）。rollback の最中は Procedure の timeout・`done_when`・`invariant` を見ない。critical・one-shot 実行・budget・送信中の記録は同じ。<br>・流し終えたら、元の失敗の理由で halt する（続ける承認は頼まない。`sakutei cancel` で片づける）。rollback の step が失敗したら、そこで halt する。<br>・送る途中で止まった（送れたか分からない）ときは rollback せず、続ける承認を頼む（人が決める）。<br>・step の名前は rollback の step と合わせて 1 つ（名前を書かなければ `rollback-1`…） | E-F2 |
+| `disruption` | 全体を止める作業の見積もり（`estimate`）と影響（`affects`）を gate の承認の依頼と status に見せ、止める前に Event `Disruption` を出す。決まりは次のとおり：<br>・最初の書く step（apply・invoke・exec）の手前で Event を出し、出した時刻を Record の runs/ に置く（audit は `procedure.disruption`）。その cycle には書かない（Event は cycle の終わりに積むので、書く前に届く）。<br>・書く step は、出した時刻から `notify_before`（既定 0）を過ぎた cycle から進める。<br>・rollback の step には効かない。<br>・見積もりを過ぎたときに重く知らせる（overrun）のは、まだ持たない（§8.1） | E-J8・E-H6・N-J8 |
 | `timeout` | Procedure 全体の時間の上限。過ぎたら stuck | E-A6・E-R2 |
 | halt した対象に触らない | halt した Procedure の対象は、収束ループでも宣言どおりに戻さない | E-A9 |
 
@@ -654,7 +671,7 @@ type Allocator interface {
 
 | 要素 | 内容 | ユースケース |
 |---|---|---|
-| Procedure の進捗 | step・送信中の記録・始まりの時刻 | E-K5・N-K5・E-A2・E-F2 |
+| Procedure の進捗 | step・送信中の記録・始まりの時刻・rollback の最中か・Event `Disruption` を出した時刻・枠を使った allow・before_delete の走り終わった印 | E-K5・N-K5・E-A2・E-F2・E-J8・E-A9・E-C3 |
 | 承認 | 誰が・いつ・何を。承認・拒否・期限切れ・取り消しも残す | E-L2・E-L6・N-L3・E-M4 |
 | 一時的な Policy | freeze・その場の report。理由と期限 | E-J4・N-Q1・N-Q2 |
 | 前の cycle の marks | Range ごとの List の件数・外部入力の件数・Resource ごとの ineffective Apply の回数・budget の window の使用量・allow の使用量と cooling-off の始まり・provider のバージョン・Expand の入力と出力のハッシュ・残った変更の原因 | E-J12・E-K2・E-K3・E-J13・E-J6・E-J1・E-J2 |
@@ -768,7 +785,7 @@ record/
 ├── format                       # Record の形のバージョン。知らないバージョンなら読まずに止める
 ├── policy_set.json              # この Record を進める Policy の組（§3.9）。最初の cycle が書く
 ├── wake                         # sakutei wake が書く。daemon が見て次の cycle を始める
-├── runs/<procedure>/<target>.json   # cycle だけが書く。完了・取り消しの Procedure は消す（履歴は audit）
+├── runs/<procedure>/<target>.json   # cycle だけが書く。完了・取り消しの Procedure は消す（履歴は audit）。before_delete の走り終わった印は対象を消してから消す
 ├── approvals/<request-id>/
 │   ├── request.json             # 依頼。cycle が書く（要件・申請者・期限・pending/used/rejected/expired）
 │   └── by-<承認者>.json          # 判断。CLI と承認ツールが書く。1 人 1 ファイル（書き込みは一時ファイル＋rename）
@@ -848,7 +865,7 @@ audit の 1 行：
 | `DeleteRefused` | level | provider が削除を拒否した |
 | `ProcedureNeedsDaemon` | level | one-shot 実行が critical の step の手前で止まった |
 | `Applied`・`Deleted`・`ProcedureStep`・`CycleDone` | edge | 起きたとき 1 回 |
-| `Disruption` | edge | 全体を止める作業の前（未実装、§8.1） |
+| `Disruption` | edge | 全体を止める作業の前（disruption を宣言した Procedure の最初の書く step の手前） |
 
 ロックが取れない cycle は Event でなく、結果の `advanced_elsewhere` で示す（§2.1 の Phase 0）。
 
@@ -955,6 +972,8 @@ inputs:
   inventory: {file: /srv/inventory/hosts.yaml}
 expanders:
   compat: {exec: /usr/local/libexec/sakutei/expand-compat}
+commands:                            # Procedure の step exec が動かすコマンド（絶対パス）
+  pg-backup: {exec: /usr/local/libexec/sakutei/pg-backup}
 sinks:
   am:     {module: alertmanager, settings: {urls: ["https://am1.example.com", "https://am2.example.com"]}}
   syslog: {module: syslog, settings: {address: "tls://log.example.com:6514"}, streams: [audit]}
@@ -972,6 +991,7 @@ listen:
 | `secret_backends` | E-G3・E-O2・N-O2 |
 | `inputs` の在りか | E-K3・E-P4 |
 | `expanders` の在りか（どれを使うかは intent の `expand:`） | E-B5・E-A7 |
+| `commands` の在りか（絶対パス。どれを動かすかは intent の Procedure の step `exec`、§3.7） | N-T3・E-T1 |
 | `sinks`（`streams: [events, audit]`。書かなければ events。audit を送れないモジュールに audit を書けば reject） | E-H2・E-H3・E-L1 |
 | `listen.read`（`tls.client_ca`・`plaintext` を含む） | E-H5・E-L3・N-L4 |
 
@@ -1046,7 +1066,7 @@ provider の作者は、自分の provider と fake の相手（またはモッ�
 | netconf | `netconf` | two-phase Apply は `Transactor`（commit confirmed。Commit＝確定の commit、Rollback＝cancel-commit かセッションの終わり）。commit_group は Resource の `transaction.group`、confirm は `{phase, when}` で、`when` は Condition（`observe(…)`・`present(…)`・`check(…)`）。機器と部分木（`filter.<部分木>`・順を比べるパス `ordered.<部分木>`）は Range。観測は毎回新しいセッション。NACM で絞ったユーザーで動く（範囲の外を読み書きする rpc を送らない） | E-B7・E-B8・E-B9・E-B10・N-B1・N-B4 |
 | cli-device | `cli-device` | 機種の定義ファイルは settings。type は定義の field、ID は装置。扱う装置と field は Range。定義の `actions` は `Invoker`。`Transactor` は、定義にタイムアウトで戻る Commit（`config.commit_confirmed`・`confirm`・`cancel`）がある機種だけ（取り消しの `rollback` は Commit しない変更を捨てるだけで、タイムアウトでの戻しにならない） | E-B11・N-B1 |
 | postgresql | `postgresql`（type `role`・`database`・`grant`・`extension`） | 利用者のテーブルがある DB の削除は `RefuseError`。database は中身を失う type（宣言の外でも prune しない）。scope は Range の `args.server`。パスワードは secret の参照で、SCRAM の検証値で送る。観測用と書き込み用のロールを分ける | E-F1・E-F3・N-F1・N-F7・E-G5 |
-| sqlmigrate | `sqlmigrate`（type `database` は観測だけ＋`Invoker` の `migrate`・`rollback`） | `strategy: task` は Procedure（`trigger: on_drift`・`invoke: migrate`・`done_when`）。Procedure の `on_failure` の rollback の step が入るまでは、失敗したときの戻しは `migrate` の引数 `rollback_on_fail` | E-F2・N-F2 |
+| sqlmigrate | `sqlmigrate`（type `database` は観測だけ＋`Invoker` の `migrate`・`rollback`） | `strategy: task` は Procedure（`trigger: on_drift`・`invoke: migrate`・`done_when`）。失敗したときの戻しは `migrate` の引数 `rollback_on_fail`（1 本の中で戻す）。それより前に戻すなら Procedure の `on_failure` の rollback の step に `invoke: rollback` を書く | E-F2・N-F2 |
 | s3-bucket | `s3` | Object Lock の変更は `Classifier`（承認）。中身のあるバケットの削除は `RefuseError`。接頭辞は Range | E-C1・N-C7 |
 | ldap | `ldap`（type `entry`、ID `<server>/<DN の正規形>`） | server・base_dn・filter・scope（LDAP の検索の scope）は Range。子のあるエントリと、宣言したエントリの上のエントリの削除は `RefuseError` | E-G1・N-G1 |
 | ansible | `ansible` | `DesiredObserver` の縮退（check mode。Validate が覚えた宣言で流す）。List と prune は持たない。`destructive` は `Classifier`。args の secret の参照は reject する（観測では値を取り出せない。secret は ansible の側に置く） | E-E3・N-E5・N-T3 |
@@ -1115,7 +1135,7 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
 | Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
-| Procedure の `trigger: {policy: …}`・`trigger: before_delete`・step `exec`・`on_failure` の rollback・`disruption` と Event `Disruption` | §3.7・§5.2 | `trigger` は `on_drift`・`manual`、`on_failure` は `halt` だけ。ほかは reject する |
+| Procedure の `disruption` の overrun（見積もりを過ぎたら重く知らせる） | §3.7 | 見積もりは gate・status・Event `Disruption` に見せるだけ |
 | Expand の `Now` | §3.8 | `Input` に時刻を渡さない |
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
 | SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |

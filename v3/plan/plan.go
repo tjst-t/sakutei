@@ -122,6 +122,9 @@ type Change struct {
 	// Handover は Procedure が受け持つ field（drift_fields）のうちずれているもの。
 	// 収束では Apply せず Procedure を起こす（E-F2・E-A5・N-A4）。
 	Handover []string `json:"handover,omitempty"`
+	// BeforeDelete は消す前に走り終わるのを待つ before_delete の Procedure（E-C3・N-C3）。
+	// 消すことがほかの理由で止まっていなければ、その Procedure を起こす。
+	BeforeDelete []string `json:"before_delete,omitempty"`
 	// Lane は入れた allow の Policy（budget に数えない、E-J2）。LaneWeight は allow
 	// を使う数（reimage の作成の側は 0）。
 	Lane       string `json:"lane,omitempty"`
@@ -290,6 +293,15 @@ type RunStatus struct {
 	Reason      string            `json:"reason,omitempty"` // halt した理由
 	Error       string            `json:"error,omitempty"`
 	Labels      map[string]string `json:"labels,omitempty"`
+	// Rollback は on_failure の rollback の step を流している（E-F2）。Step・StepName は
+	// rollback の step を指し、Steps は rollback の step の数。
+	Rollback bool `json:"rollback,omitempty"`
+	// Disruption は全体を止める作業の見積もりと影響（E-J8・N-J8）。
+	Disruption string `json:"disruption,omitempty"`
+	// Notice はこの cycle に出した Event Disruption の文（reconcile だけ、E-H6）。
+	Notice string `json:"notice,omitempty"`
+	// Cleared は before_delete の Procedure がこの cycle に走り終わった（Event を 1 回出す）。
+	Cleared bool `json:"-"`
 }
 
 // Active は cycle の終わりに Procedure が残っている（済んでいない）か。
@@ -644,17 +656,27 @@ func (r Result) WriteText(w io.Writer) error {
 	return err
 }
 
-var runStateLabel = map[string]string{"start": "start する", "running": "実行中", "halted": "halt した", "done": "完了", "cancelled": "取り消した"}
+var runStateLabel = map[string]string{"start": "start する", "running": "実行中", "halted": "halt した", "done": "完了", "cancelled": "取り消した",
+	"cleared": "走り終わった（消すのを待つ）"}
 
 func writeRun(b *strings.Builder, s RunStatus) {
 	head := fmt.Sprintf("Procedure %s %s: %s", s.Procedure, s.Target, runStateLabel[s.State])
 	if s.RunID != "" {
 		head += "（" + s.RunID + "）"
 	}
-	if s.Step > 0 {
+	if s.Step > 0 && s.State != "cleared" {
+		if s.Rollback {
+			head += " rollback の"
+		}
 		head += fmt.Sprintf(" step %d/%d %s", s.Step, s.Steps, s.StepName)
 	}
 	fmt.Fprintln(b, head)
+	if s.Disruption != "" {
+		fmt.Fprintf(b, "    disruption: %s\n", s.Disruption)
+	}
+	if s.Notice != "" {
+		fmt.Fprintf(b, "    Event Disruption を出した: %s\n", s.Notice)
+	}
 	if len(s.Passed) > 0 {
 		fmt.Fprintf(b, "    この cycle に済ませた step: %s\n", strings.Join(s.Passed, ", "))
 	}

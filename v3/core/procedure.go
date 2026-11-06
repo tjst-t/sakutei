@@ -17,6 +17,7 @@ package core
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 )
@@ -40,7 +41,29 @@ type Procedure struct {
 	Steps       []Step
 	Concurrency int           // 同時に進める対象の数。既定 1（N-J3・N-E2・N-A4）
 	Timeout     time.Duration // Procedure 全体の上限。過ぎたら halt する（E-A6・E-R2）。0 は無し
-	Origin      Origin
+	// Rollback は on_failure の rollback の step（E-F2）。空なら失敗したら halt するだけ。
+	// 失敗したら Rollback を流してから halt する。
+	Rollback []Step
+	// Disruption は全体を止める作業の見積もりと影響（E-J8・E-H6・N-J8）。nil なら無し。
+	Disruption *Disruption
+	Origin     Origin
+}
+
+// Disruption は全体を止める作業の見積もりと影響。gate の承認の依頼に見せ、最初の書く
+// step の前に Event Disruption を出す。書く step は NotifyBefore だけ待ってから進める。
+type Disruption struct {
+	Estimate     time.Duration // 止まる時間の見積もり
+	Affects      string        // 下流への影響
+	NotifyBefore time.Duration // 知らせてから書く step まで待つ時間。0 なら次の cycle から
+}
+
+// String は gate と status に見せる形。
+func (d Disruption) String() string {
+	s := fmt.Sprintf("止まる見積もり %s・影響: %s", d.Estimate, d.Affects)
+	if d.NotifyBefore > 0 {
+		s += fmt.Sprintf("・%s 前に知らせる", d.NotifyBefore)
+	}
+	return s
 }
 
 // ProcTarget は Procedure の対象の選び方。Type は必ず書き、ID か Labels で絞る。
@@ -59,11 +82,22 @@ const (
 	TriggerOnDrift TriggerKind = iota
 	// TriggerManual は人が sakutei start で起こす（N-F4・N-K8・N-D4）。
 	TriggerManual
+	// TriggerPolicy は Policy の allow が開いたときだけ、対象ごとに枠を 1 使って起こす
+	// （E-A9・N-A12）。済んだかは done_when で決める。
+	TriggerPolicy
+	// TriggerBeforeDelete は対象を消す前に起こす（最後のバックアップ、E-C3・N-C3）。
+	// 走り終わるまで、収束はその対象を消さない。
+	TriggerBeforeDelete
 )
 
 func (k TriggerKind) String() string {
-	if k == TriggerManual {
+	switch k {
+	case TriggerManual:
 		return "manual"
+	case TriggerPolicy:
+		return "policy"
+	case TriggerBeforeDelete:
+		return "before_delete"
 	}
 	return "on_drift"
 }
@@ -72,6 +106,7 @@ func (k TriggerKind) String() string {
 type Trigger struct {
 	Kind   TriggerKind
 	Fields []string // on_drift の drift_fields
+	Policy string   // policy の allow の Policy の名前
 }
 
 // StepKind は step の kind（§3.7）。
@@ -84,10 +119,17 @@ const (
 	StepManual                 // 人の作業。観測で閉じる（E-A6・E-Q3・N-A5・N-Q4・N-B19）
 	StepGate                   // 承認を待つ（E-A5・E-L2・E-J8）
 	StepPolicy                 // Procedure の間だけ効く一時的な Policy（E-Q3・N-D4）
+	StepExec                   // 外のコマンドを 1 回動かす（N-T3・E-T1）
 )
 
 var stepKindNames = map[StepKind]string{StepApply: "apply", StepInvoke: "invoke", StepWait: "wait",
-	StepManual: "manual", StepGate: "gate", StepPolicy: "policy"}
+	StepManual: "manual", StepGate: "gate", StepPolicy: "policy", StepExec: "exec"}
+
+// DefaultExecTimeout は exec の step の時間の上限の既定。
+const DefaultExecTimeout = 10 * time.Minute
+
+// Writes は書く step（apply・invoke・exec）か。
+func (k StepKind) Writes() bool { return k == StepApply || k == StepInvoke || k == StepExec }
 
 func (k StepKind) String() string { return stepKindNames[k] }
 
@@ -102,12 +144,17 @@ type Step struct {
 	// 置き換える。
 	Op   string
 	Args Fields
+	// Command・CommandArgs は動かす外のコマンドの名前（在りかは接続設定の commands）と
+	// 引数（StepExec）。引数の {target}・{desired.<field>} は置き換える。
+	Command     string
+	CommandArgs []string
 	// Instruction・URL は人への頼み（StepManual）。
 	Instruction, URL string
 	// When は待つ条件、For は待つ時間（StepWait）。
 	When string
 	For  time.Duration
-	// Timeout は wait・gate・manual の step の上限。過ぎたら Procedure を halt する（E-A6）。
+	// Timeout は wait・gate・manual の step の上限。過ぎたら Procedure を失敗にする（E-A6）。
+	// exec ではコマンドの時間の上限（過ぎたら止めて失敗にする）。
 	Timeout time.Duration
 	// SkipIf が真なら済んでいる step として飛ばす（再開のとき、E-A5）。
 	SkipIf string

@@ -101,9 +101,9 @@ func (c *conv) workflow(file string, i int, n *yaml.Node) []*obj {
 		case "done_when":
 			doneWhen = c.fieldsExpr(at, typ, v)
 		case "trigger":
-			c.refuse("%s: trigger（reimage）は新しいコアの Policy の allow に当たるが、まだ受け皿が無い", at)
+			c.refuse("%s: trigger（reimage）は新しいコアの Policy の allow と Procedure の trigger: {policy: …} に当たる。このツールは書き直さないので手で書く", at)
 		case "disruption":
-			c.refuse("%s: disruption は新しいコアの Procedure の disruption に当たるが、まだ受け皿が無い", at)
+			c.refuse("%s: disruption は新しいコアの Procedure の disruption（estimate・affects・notify_before）と gate・wait に当たる。このツールは書き直さないので手で書く", at)
 		default:
 			c.refuse("%s: %s は書き直せない", at, k)
 		}

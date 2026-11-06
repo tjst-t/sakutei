@@ -70,7 +70,7 @@ func TestRefusesWhatHasNoHome(t *testing.T) {
 		"window の中だけ通知する時間帯": {www + "remediation:\n  default: auto\n  schedule:\n    - {window: \"Sat 02:00-04:00\", mode: alert-only}\n", nil,
 			[]string{"window の中だけ通知する window は書けない"}},
 		"disruption": {"resources:\n  - {provider: fake, id: n1, fields: {v: \"2\"}}\nworkflows:\n  - workflow: w\n    target: {provider: fake}\n    disruption: {estimate: 20m}\n    stages: [{name: s, targets: [n1]}]\n    steps: [{apply: {v: \"2\"}}]\n", nil,
-			[]string{"disruption は新しいコアの Procedure の disruption に当たるが、まだ受け皿が無い"}},
+			[]string{"disruption は新しいコアの Procedure の disruption（estimate・affects・notify_before）と gate・wait に当たる"}},
 		"remediation の知らない field": {www + "remediation: {mode: Auto}\n", nil, []string{"remediation.mode は書き直せない"}},
 		"知らない provider": {"resources:\n  - {provider: proxmox-vm, id: web, fields: {cores: \"2\"}}\n", nil,
 			[]string{"provider proxmox-vm は書き直せない"}},

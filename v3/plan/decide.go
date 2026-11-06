@@ -68,6 +68,9 @@ type Input struct {
 	// Hashes はこの cycle の Expand の入力と出力のハッシュ。前の cycle の marks と比べて
 	// 変更に原因を付ける（E-J13）。Output が空なら原因を付けない。
 	Hashes record.Hashes
+	// BeforeDelete は消す宣言・宣言に無いものの前に走り終わっていない before_delete の
+	// Procedure の名前を返す（E-C3・N-C3）。nil なら無し。
+	BeforeDelete func(id core.ID, labels map[string]string) []string
 }
 
 // Strip は Procedure が受け持つ field を宣言から外す（収束が比べて Apply するのは残りだけ、
@@ -285,6 +288,14 @@ func Decide(ctx context.Context, in Input) Result {
 		}
 		if c.Action == ActApply {
 			needApproval(c, in, &out)
+		}
+		// before_delete の Procedure が走り終わるまで消さない（E-C3・N-C3）。ほかの理由で
+		// 消さない cycle には Procedure を起こさない（承認・report・window が先）。
+		if c.Action == ActApply && (c.Op == Delete || c.Op == Prune) && in.BeforeDelete != nil {
+			if procs := in.BeforeDelete(c.ID, c.labels); len(procs) > 0 {
+				c.BeforeDelete = procs
+				c.Action, c.Blocked = ActWait, fmt.Sprintf("before_delete の Procedure %s が走り終わるまで消さない", strings.Join(procs, "・"))
+			}
 		}
 	}
 	holdGroups(&out, fullByID)

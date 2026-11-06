@@ -789,7 +789,7 @@ func (d *decoder) positiveDuration(n *yaml.Node, path string) time.Duration {
 // procedure は Procedure を読む（§3.7）。
 func (d *decoder) procedure(n *yaml.Node, path string) (core.Procedure, bool) {
 	obj := d.object(n, path, "name", "target", "trigger", "drift_fields", "precondition", "done_when", "invariant",
-		"steps", "concurrency", "on_failure", "timeout")
+		"steps", "concurrency", "on_failure", "disruption", "timeout")
 	if obj == nil {
 		return core.Procedure{}, false
 	}
@@ -832,15 +832,26 @@ func (d *decoder) procedure(n *yaml.Node, path string) (core.Procedure, bool) {
 	}
 	switch v := obj["trigger"]; {
 	case v == nil:
-		d.reject(n, path, "trigger を書く（on_drift か manual）")
+		d.reject(n, path, "trigger を書く（on_drift・manual・before_delete・{policy: 名前}）")
+	case v.Kind == yaml.Map:
+		// Policy の allow が開いたときだけ起こす（E-A9・N-A12）。
+		if to := d.object(v, path+".trigger", "policy"); to != nil {
+			if to["policy"] == nil {
+				d.reject(v, path+".trigger", "policy（allow の Policy の名前）を書く")
+			} else if s, ok := d.str(to["policy"], path+".trigger.policy"); ok {
+				p.Trigger.Kind, p.Trigger.Policy = core.TriggerPolicy, s
+			}
+		}
 	default:
 		switch s, _ := d.str(v, path+".trigger"); s {
 		case "on_drift":
 			p.Trigger.Kind = core.TriggerOnDrift
 		case "manual":
 			p.Trigger.Kind = core.TriggerManual
+		case "before_delete":
+			p.Trigger.Kind = core.TriggerBeforeDelete
 		default:
-			d.reject(v, path+".trigger", "trigger は on_drift か manual（%q が書かれている）", s)
+			d.reject(v, path+".trigger", "trigger は on_drift・manual・before_delete・{policy: 名前} のどれか（%q が書かれている）", s)
 		}
 	}
 	if v := obj["drift_fields"]; v != nil {
@@ -853,7 +864,7 @@ func (d *decoder) procedure(n *yaml.Node, path string) (core.Procedure, bool) {
 	if p.Trigger.Kind == core.TriggerOnDrift && obj["trigger"] != nil && len(p.Trigger.Fields) == 0 {
 		d.reject(n, path, "trigger: on_drift には drift_fields を書く")
 	}
-	if p.Trigger.Kind == core.TriggerManual && obj["drift_fields"] != nil {
+	if p.Trigger.Kind != core.TriggerOnDrift && obj["drift_fields"] != nil {
 		d.reject(obj["drift_fields"], path+".drift_fields", "drift_fields は trigger: on_drift と一緒に書く")
 	}
 	p.Precondition = d.expr(obj["precondition"], path+".precondition")
@@ -867,42 +878,95 @@ func (d *decoder) procedure(n *yaml.Node, path string) (core.Procedure, bool) {
 			p.Concurrency = i
 		}
 	}
+	var rollback *yaml.Node
 	if v := obj["on_failure"]; v != nil {
-		// 戻す step（rollback）は後の Stage。いまは halt するだけ（E-F2）。
-		if s, _ := d.str(v, path+".on_failure"); s != "halt" {
-			d.reject(v, path+".on_failure", "on_failure は halt だけ（%q が書かれている）", s)
+		// halt（既定）か、rollback の step を流してから halt する（E-F2）。
+		if v.Kind == yaml.Map {
+			if o := d.object(v, path+".on_failure", "rollback"); o != nil {
+				if rollback = o["rollback"]; rollback == nil {
+					d.reject(v, path+".on_failure", "rollback（失敗したときに流す step）を書く")
+				}
+			}
+		} else if s, _ := d.str(v, path+".on_failure"); s != "halt" {
+			d.reject(v, path+".on_failure", "on_failure は halt か {rollback: [step…]}（%q が書かれている）", s)
 		}
+	}
+	if v := obj["disruption"]; v != nil {
+		p.Disruption = d.disruption(v, path+".disruption")
 	}
 	if v := obj["timeout"]; v != nil {
 		p.Timeout = d.positiveDuration(v, path+".timeout")
 	}
-	if v := obj["steps"]; v == nil {
-		d.reject(n, path, "steps を書く")
-	} else {
-		names := map[string]bool{}
-		for i, sn := range d.list(v, path+".steps") {
-			st, ok := d.step(sn, fmt.Sprintf("%s.steps[%d]", path, i), i)
+	// step の名前は rollback の step と合わせて 1 つ（gate の承認の依頼の ID に使う）。
+	names := map[string]bool{}
+	steps := func(v *yaml.Node, at, prefix string) []core.Step {
+		var out []core.Step
+		for i, sn := range d.list(v, at) {
+			st, ok := d.step(sn, fmt.Sprintf("%s[%d]", at, i), i)
 			if !ok {
 				continue
 			}
+			if sn.Kind == yaml.Map && sn.Map["name"] == nil {
+				st.Name = prefix + st.Name
+			}
 			if names[st.Name] {
-				d.reject(sn, path+".steps", "step の名前 %q が 2 回ある", st.Name)
+				d.reject(sn, at, "step の名前 %q が 2 回ある（rollback の step を含めて 1 つ）", st.Name)
 			}
 			names[st.Name] = true
-			p.Steps = append(p.Steps, st)
+			out = append(out, st)
 		}
-		if len(p.Steps) == 0 && v.Kind == yaml.Seq {
-			d.reject(v, path+".steps", "step を 1 つ以上書く")
+		if len(out) == 0 && v.Kind == yaml.Seq {
+			d.reject(v, at, "step を 1 つ以上書く")
 		}
+		return out
+	}
+	if v := obj["steps"]; v == nil {
+		d.reject(n, path, "steps を書く")
+	} else {
+		p.Steps = steps(v, path+".steps", "")
+	}
+	if rollback != nil {
+		p.Rollback = steps(rollback, path+".on_failure.rollback", "rollback-")
 	}
 	// 人の作業は観測で閉じる。人の「やった」は閉じる根拠にしない（E-A6・E-Q3）。
-	for _, st := range p.Steps {
+	for _, st := range append(append([]core.Step(nil), p.Steps...), p.Rollback...) {
 		if st.Kind == core.StepManual && p.DoneWhen == "" {
 			d.reject(n, path, "manual の step には done_when を書く（人の作業は観測で閉じる）")
 			break
 		}
 	}
+	// allow の枠を使って起こす Procedure は、済んだかを観測で決める。Record を失っても
+	// 二度起こさない（不変条件 18、E-A9）。
+	if p.Trigger.Kind == core.TriggerPolicy && p.DoneWhen == "" {
+		d.reject(n, path, "trigger: {policy: …} には done_when を書く（済んだ対象に枠を使って起こし直さない）")
+	}
 	return p, len(d.diags) == before
+}
+
+// disruption は Procedure の disruption を読む（E-J8・E-H6・N-J8）。
+func (d *decoder) disruption(n *yaml.Node, path string) *core.Disruption {
+	o := d.object(n, path, "estimate", "affects", "notify_before")
+	if o == nil {
+		return nil
+	}
+	out := &core.Disruption{}
+	if x := o["estimate"]; x == nil {
+		d.reject(n, path, "estimate（止まる時間の見積もり）を書く")
+	} else {
+		out.Estimate = d.positiveDuration(x, path+".estimate")
+	}
+	if x := o["affects"]; x == nil {
+		d.reject(n, path, "affects（下流への影響）を書く")
+	} else if s, ok := d.str(x, path+".affects"); ok {
+		if strings.TrimSpace(s) == "" {
+			d.reject(x, path+".affects", "影響を書く")
+		}
+		out.Affects = s
+	}
+	if x := o["notify_before"]; x != nil {
+		out.NotifyBefore = d.positiveDuration(x, path+".notify_before")
+	}
+	return out
 }
 
 func (d *decoder) expr(n *yaml.Node, path string) string {
@@ -919,9 +983,9 @@ func (d *decoder) expr(n *yaml.Node, path string) string {
 	return s
 }
 
-var stepKinds = []string{"apply", "invoke", "wait", "manual", "gate", "policy"}
+var stepKinds = []string{"apply", "invoke", "exec", "wait", "manual", "gate", "policy"}
 
-// step は Procedure の step を読む。apply・invoke・wait・manual・gate・policy のどれか 1 つ。
+// step は Procedure の step を読む。apply・invoke・exec・wait・manual・gate・policy のどれか 1 つ。
 func (d *decoder) step(n *yaml.Node, path string, i int) (core.Step, bool) {
 	obj := d.object(n, path, append([]string{"name", "skip_if", "critical"}, stepKinds...)...)
 	if obj == nil {
@@ -976,6 +1040,27 @@ func (d *decoder) step(n *yaml.Node, path string, i int) (core.Step, bool) {
 				} else {
 					st.Args = core.Fields(a.Value().(map[string]any))
 				}
+			}
+		}
+	case "exec":
+		// 外のコマンドの在りかは接続設定の commands。intent は名前と引数だけ（N-T3・E-T1）。
+		st.Kind = core.StepExec
+		st.Timeout = core.DefaultExecTimeout
+		if o := d.object(v, p, "command", "args", "timeout"); o != nil {
+			if o["command"] == nil {
+				d.reject(v, p, "command（接続設定の commands の名前）を書く")
+			} else if s, ok := d.str(o["command"], p+".command"); ok {
+				st.Command = s
+			}
+			if a := o["args"]; a != nil {
+				for i, x := range d.list(a, p+".args") {
+					if s, ok := d.str(x, fmt.Sprintf("%s.args[%d]", p, i)); ok {
+						st.CommandArgs = append(st.CommandArgs, s)
+					}
+				}
+			}
+			if x := o["timeout"]; x != nil {
+				st.Timeout = d.positiveDuration(x, p+".timeout")
 			}
 		}
 	case "wait":
@@ -1049,8 +1134,8 @@ func (d *decoder) step(n *yaml.Node, path string, i int) (core.Step, bool) {
 			st.Policy = &pol
 		}
 	}
-	if st.Critical && (st.Kind != core.StepApply && st.Kind != core.StepInvoke) {
-		d.reject(obj["critical"], path+".critical", "critical は apply・invoke の step にだけ書ける")
+	if st.Critical && !st.Kind.Writes() {
+		d.reject(obj["critical"], path+".critical", "critical は apply・invoke・exec の step にだけ書ける")
 	}
 	return st, len(d.diags) == before
 }

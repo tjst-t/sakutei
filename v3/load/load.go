@@ -185,6 +185,7 @@ func Load(ctx context.Context, opt Options) (*Loaded, error) {
 			warns = append(warns, d)
 		}
 	}
+	rejects = append(rejects, checkCommands(out.Procedures, cfg)...)
 	policies, d := SelectPolicySet(out, opt.PolicySet)
 	if d != nil {
 		rejects = append(rejects, *d)
@@ -426,7 +427,7 @@ func Validate(out expand.Output, providers map[string]core.Provider, checks map[
 	diags = append(diags, checkRanges(res, out.Ranges, providers)...)
 	diags = append(diags, checkPolicies(policiesOf(out), providers)...)
 	diags = append(diags, checkPolicySets(out.PolicySets, out.Policies)...)
-	diags = append(diags, checkProcedures(out.Procedures, res, providers, checks)...)
+	diags = append(diags, checkProcedures(out.Procedures, res, policiesOf(out), providers, checks)...)
 	// cycle: は intent に 1 か所だけ（E-M3：どちらが効くかを迷わせない）。
 	for _, c := range out.Cycles[min(len(out.Cycles), 1):] {
 		diags = append(diags, reject(c.Origin, "cycle", "cycle: が 2 か所に書かれている（先は %s）", out.Cycles[0].Origin))

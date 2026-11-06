@@ -44,6 +44,9 @@ const (
 const (
 	RunRunning = "running"
 	RunHalted  = "halted"
+	// RunCleared は before_delete の Procedure が走り終わり、対象を消すのを待つ
+	// （E-C3・N-C3）。消えたら（消すのをやめたら）runs/ から消す。
+	RunCleared = "cleared"
 )
 
 // Run は Procedure 1 つ・対象 1 つの進み（§5.1 の runs/<procedure>/<target>.json、
@@ -68,6 +71,15 @@ type Run struct {
 	Resume string `json:"resume,omitempty"`
 	// Policies は policy の step で足した、この Procedure の間だけ効く Policy（E-Q3・N-D4）。
 	Policies []TempPolicy `json:"policies,omitempty"`
+	// Lane は起こすときに枠を使った allow の Policy（trigger: {policy: …}、E-A9）。
+	Lane string `json:"lane,omitempty"`
+	// Rollback は on_failure の rollback の step を流している（E-F2）。Step・StepName・
+	// Sending は rollback の step を指す。Failure は rollback を始めた失敗の理由。
+	Rollback bool   `json:"rollback,omitempty"`
+	Failure  string `json:"failure,omitempty"`
+	// Notified は Event Disruption を出した時刻（E-J8・E-H6）。書く step はこれから
+	// notify_before だけ待つ。
+	Notified *time.Time `json:"notified,omitempty"`
 }
 
 // Sending は送信中の記録。

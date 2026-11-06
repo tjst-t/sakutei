@@ -251,18 +251,18 @@ Procedure の書き方（`procedures:`、§3.7）：
 
 - 書く field：
   - `target`：`type` と、`id` か `select.labels`
-  - `trigger`：`on_drift` と `drift_fields`、または `manual`
-  - `steps`・`done_when`・`precondition`・`invariant`・`concurrency`（既定 1）・`timeout`・`on_failure: halt`
-- step は次のどれか 1 つと、`name`・`skip_if`・`critical`（apply・invoke だけ）を書く：
+  - `trigger`：`on_drift` と `drift_fields`、`manual`、`{policy: <allow の Policy>}`、`before_delete`（#237、下の「Procedure の trigger・exec・rollback・disruption」）
+  - `steps`・`done_when`・`precondition`・`invariant`・`concurrency`（既定 1）・`timeout`・`on_failure`（`halt` か `{rollback: [step…]}`）・`disruption`
+- step は次のどれか 1 つと、`name`・`skip_if`・`critical`（apply・invoke・exec だけ）を書く：
   - `apply`
   - `invoke`
+  - `exec`（`command`・`args`・`timeout`）
   - `wait`（`when` か `for`、`timeout`）
   - `manual`（`instruction`・`url`・`timeout`）
   - `gate`（`approval`・`timeout`）
   - `policy`（`select` と `mode: report`）
 - 式・名前・field の中の `{target}` は対象の名前、`{desired.field}` は対象の宣言の値に置き換える。
-- 次は読み込み時にエラーにする：知らない操作・field、式のエラー、`done_when` の無い manual、同じ対象の同じ field を 2 つの Procedure が受け持つ宣言、申請者の分からない separation の gate。
-- まだ無いもの（書けば読み込み時にエラー）：rollback の step、`exec`、`disruption`、`trigger: {policy: …}`、`before_delete`。
+- 次は読み込み時にエラーにする：知らない操作・field、式のエラー、`done_when` の無い manual、同じ対象の同じ field を 2 つの Procedure が受け持つ宣言、申請者の分からない separation の gate、allow でない Policy を名指しする trigger、`done_when` の無い `trigger: {policy: …}`、接続設定の `commands` に無い exec のコマンド、rollback の step と重なる step の名前。
 
 開始と進み方：
 
@@ -318,6 +318,16 @@ daemon・Event・終了コード：
 - one-shot 実行の終了コードでは、未完了の Procedure と承認待ちを 3、halt した Procedure と拒否を 4 に数える。
 
 テスト：`cycle` の性質テストは、race detector のとき（と `-short`）回数を減らす（`make test-race` で v3/cycle を 60 秒以内に）。
+
+### Procedure の trigger・exec・rollback・disruption（#237）
+
+設計書 §3.7 の残り。どれも進みは Record の `runs/` に置き、one-shot 実行と daemon で同じ結果になる（critical な step を除く）。
+
+- `trigger: {policy: <名前>}`（E-A9・N-A12）：allow の Policy が開いて枠が残るときだけ、対象ごとに起こす直前に枠を 1 使い、marks の `lanes` に書く（収束の変更と同じ枠。失敗しても戻さない）。閉じている間・使い切ったあとは対象を結果に出さない。`done_when` が要る（済んだ対象には起こさない）。allow が開いている間は、その Procedure の書く step を通常の budget に数えない。
+- `trigger: before_delete`（E-C3・N-C3）：収束が消す（`ensure: absent` と prune）対象のうち `target` に当たるものを、Procedure が走り終わるまで消さない（Change の `before_delete`、plan に「走り終わるまで消さない」と出る）。承認待ち・report・window の外・依存で消さない cycle には起こさない。走り終わると `runs/` に印（`cleared`）を置き、次の cycle に消し、消えたのを確かめて印を片づける。halt したら消さない。宣言に無いものは Range のラベルで選ぶ。
+- step `exec`（N-T3・E-T1）：接続設定の `commands.<名前>.exec`（絶対パス）を、Sakutei と同じホスト・同じ利用者で、シェルを通さず 1 回動かす。引数の `{target}`・`{desired.<field>}` を置き換える。環境は `PATH`・`HOME`・`LANG`・`TZ` と `SAKUTEI_PROCEDURE`・`SAKUTEI_RUN_ID`・`SAKUTEI_STEP`・`SAKUTEI_TARGET` だけ。`timeout`（既定 10m）で止める。stdout・stderr は捨て、終了コードだけを残す（audit は `procedure.exec`）。invoke と同じく送信中の記録を書き、動かせなかった（無い）なら次の cycle に動かし直し、ほかの失敗は二度動かさない。budget の破壊的な変更に数える。
+- `on_failure: {rollback: [step…]}`（E-F2）：書く step の失敗・step の timeout・gate の拒否と期限切れ・Procedure の timeout で、同じ cycle から rollback の step を流し、流し終えたら halt する（続行の承認は頼まない）。rollback の最中は Procedure の timeout・`done_when`・`invariant` を見ない。送信の途中で止まったときは rollback せず、続行の承認を頼む。step の名前を書かなければ `rollback-1`…。audit は `procedure.rollback`。
+- `disruption: {estimate, affects, notify_before}`（E-J8・E-H6・N-J8）：gate の承認リクエストと status に見積もりと影響を出す。最初の書く step の手前で Event `Disruption`（edge）を出して時刻を `runs/` に置き（audit は `procedure.disruption`）、その cycle には書かない。`notify_before`（既定 0）を過ぎた cycle から書く。見積もりを過ぎたときの知らせ（overrun）はまだ無い。
 
 ## Stage 6 の決まり
 
@@ -494,7 +504,7 @@ provider：
 ## Stage 8e の決まり（postgresql・sqlmigrate・ldap）
 
 - provider `postgresql`・`sqlmigrate`・`ldap` は `providers/` にある（README に接続設定と intent の例・postgres の統合テスト `make integration-v3-postgresql`・389 Directory Server の統合テスト `make integration-v3-ldap`）。
-- sqlmigrate の v2 の `strategy: task` は Procedure（`trigger: on_drift`・`invoke: migrate`・`done_when`）に書き直す。Procedure の `on_failure` はいまも `halt` だけ。失敗したときの戻しは `migrate` の引数 `rollback_on_fail` で行う（E-F2・N-F2）。
+- sqlmigrate の v2 の `strategy: task` は Procedure（`trigger: on_drift`・`invoke: migrate`・`done_when`）に書き直す。失敗したときの戻しは `migrate` の引数 `rollback_on_fail` で行う（E-F2・N-F2）。それより前に戻すなら、Procedure の `on_failure` の rollback の step（#237）に `invoke: rollback` を書く。
 
 ## Stage 8f の決まり（s3・ansible・template-file）
 

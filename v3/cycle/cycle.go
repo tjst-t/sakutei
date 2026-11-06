@@ -82,6 +82,9 @@ type Input struct {
 	// Hashes は Expand の入力と出力のハッシュ（変更の原因を決める・audit の intent_revision、
 	// E-J13・E-J9）。Output が空なら原因を付けない。
 	Hashes record.Hashes
+	// Commands は Procedure の step exec のコマンドの名前 → 在りか（接続設定の
+	// commands、N-T3・E-T1）。
+	Commands map[string]string
 }
 
 // readersOf は provider の観測のインターフェース。Unknown の宣言は provider に
@@ -233,6 +236,7 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	errs = append(errs, st.errs...)
 	handover, heldTargets := procedure.Prepare(in.Procedures, in.Resources, st.runs)
 	pin.Policies, pin.Approvals, pin.Handover, pin.Held = st.policies, st.approvals, handover, heldTargets
+	pin.BeforeDelete = procedure.DeleteGuard(in.Procedures, st.runs)
 	if st.reportOnly != "" {
 		pin.ReportOnly = st.reportOnly
 	}
@@ -286,7 +290,7 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 			pre := marks
 			pre.BudgetWindows = windowsWith(base, firedDestructive, r, writes)
 			// allow は送る直前に使い、失敗しても戻さない（E-J2）。
-			pre.Lanes = lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] || containsInt(writes, i) })
+			pre.Lanes = lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] || containsInt(writes, i) }, nil)
 			if err := in.Record.WriteMarks(pre); err != nil {
 				errs = append(errs, "Record に書けない: "+err.Error())
 				block(&r, writes, "Record に書けないので Apply しない")
@@ -428,12 +432,24 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	// 合わせて数える（不変条件 20）。
 	pin2 := procedure.Input{Procedures: in.Procedures, Resources: in.Resources, Readers: readers, Policies: st.policies,
 		Runs: st.runs, Approvals: st.approvals, Changes: r.Changes, Now: now, Cycle: marks.Cycle + 1, Checks: in.Checks, Daemon: in.Daemon,
-		VersionHold: vers.reasons()}
+		VersionHold: vers.reasons(), Lanes: r.Lanes}
+	procLanes := map[string]int{} // Procedure を起こすのに使った allow の枠（E-A9）
+	// persist は Procedure が使った budget の window と allow の枠を、送る・起こす前に書く
+	// （途中で止まっても使った分を失わない、不変条件 20）。
+	persist := func() error {
+		pre := marks
+		pre.BudgetWindows = windowsWith(base, firedDestructive, r, nil)
+		pre.Lanes = lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] }, procLanes)
+		return in.Record.WriteMarks(pre)
+	}
 	if pin.ReportOnly == "" {
 		pin2.Exec = &procedure.Exec{Record: in.Record, Audit: audit, Providers: in.Providers, Commands: cmds,
 			Reserve: func(names []string, destructive bool) string {
-				return reserve(&r, st.policies, names, destructive, used, firedDestructive, marks, base, now, in.Record)
-			}, Write: core.NewWriteContext(in.Secrets)}
+				return reserve(&r, st.policies, names, destructive, used, firedDestructive, marks, now, persist)
+			},
+			UseLane:  func(policy string) string { return useLane(&r, policy, fired, procLanes, persist) },
+			Write:    core.NewWriteContext(in.Secrets),
+			Programs: in.Commands}
 	}
 	pout := procedure.Run(ctx, pin2)
 	r.Runs, r.Halts = pout.Runs, append(r.Halts, pout.Halts...)
@@ -457,7 +473,7 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	ineffective := countIneffective(&r, marks)
 	next := record.Marks{Cycle: marks.Cycle + 1, At: now, RangeCounts: nextCounts(r, marks, gone), BudgetWindows: windows,
 		Ineffective: ineffective, InputCounts: inputCounts(marks, in.InputCounts),
-		Lanes:            lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] }),
+		Lanes:            lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] }, procLanes),
 		ProviderVersions: vers.marks(marks, now), Hashes: nextHashes(in.Hashes, marks), Causes: plan.NextCauses(r, marks)}
 	if err := in.Record.WriteMarks(next); err != nil {
 		errs = append(errs, "Record に書けない: "+err.Error())
@@ -491,6 +507,7 @@ func Plan(ctx context.Context, in Input, dir string, marks record.Marks, reportO
 	readers := readersOf(in)
 	st := readState(dir, now, in.Policies, nil)
 	handover, held := procedure.Prepare(in.Procedures, in.Resources, st.runs)
+	guard := procedure.DeleteGuard(in.Procedures, st.runs)
 	if reportOnly == "" {
 		reportOnly = st.reportOnly
 	}
@@ -508,12 +525,12 @@ func Plan(ctx context.Context, in Input, dir string, marks record.Marks, reportO
 	marks.Ineffective = forgetIneffective(marks.Ineffective, vers.done)
 	r := plan.Decide(ctx, plan.Input{Resources: in.Resources, Ranges: in.Ranges, Policies: st.policies, Readers: readers,
 		Marks: marks, Now: now, ReportOnly: reportOnly, Checks: in.Checks, Approvals: st.approvals, Handover: handover, Held: held,
-		Incomplete: in.Incomplete, VersionHold: vers.reasons(), Hashes: in.Hashes})
+		Incomplete: in.Incomplete, VersionHold: vers.reasons(), Hashes: in.Hashes, BeforeDelete: guard})
 	r.Temporary, r.Revision = st.temporary, in.Hashes.Output
 	vers.settle(&r, nil, now, &st.errs)
 	pout := procedure.Run(ctx, procedure.Input{Procedures: in.Procedures, Resources: in.Resources, Readers: readers,
 		Policies: st.policies, Runs: st.runs, Approvals: st.approvals, Changes: r.Changes, Now: now, Checks: in.Checks, Daemon: in.Daemon,
-		VersionHold: vers.reasons()})
+		VersionHold: vers.reasons(), Lanes: r.Lanes})
 	r.Runs, r.Halts = pout.Runs, append(r.Halts, pout.Halts...)
 	r.Temporary = append(r.Temporary, procedure.Temporary(st.runs)...)
 	r.Errors = append(r.Errors, st.errs...)
@@ -590,15 +607,15 @@ func windowsWith(base map[string]record.WindowUse, fired map[string]int, r plan.
 }
 
 // lanesWith は allow の marks：前の cycle までに使った数に、この cycle に Apply
-// した（counted）allow の変更の数を足す。宣言を初めて見た時刻（cooling-off の
-// 時計）を保つ。
-func lanesWith(r plan.Result, counted func(i int) bool) map[string]record.LaneMark {
+// した（counted）allow の変更の数と、Procedure を起こすのに使った数（procs）を足す。
+// 宣言を初めて見た時刻（cooling-off の時計）を保つ。
+func lanesWith(r plan.Result, counted func(i int) bool, procs map[string]int) map[string]record.LaneMark {
 	if len(r.Lanes) == 0 {
 		return nil
 	}
 	out := make(map[string]record.LaneMark, len(r.Lanes))
 	for _, l := range r.Lanes {
-		m := record.LaneMark{Fingerprint: l.Fingerprint, Used: l.Used, Seen: l.Seen}
+		m := record.LaneMark{Fingerprint: l.Fingerprint, Used: l.Used + procs[l.Policy], Seen: l.Seen}
 		for i, c := range r.Changes {
 			if c.Lane == l.Policy && counted(i) {
 				m.Used += c.LaneWeight
@@ -897,7 +914,7 @@ func FromLoaded(loaded *load.Loaded, rec *record.Record, clock core.Clock) Input
 	return Input{Resources: loaded.Resources, Ranges: loaded.Ranges, Policies: loaded.Policies, PolicySet: loaded.PolicySet,
 		Providers: loaded.Providers, Record: rec, Clock: clock, Sinks: loaded.Sinks, AuditSinks: loaded.AuditSinks, StuckAfter: loaded.Cycle.StuckAfter,
 		Checks: loaded.Checks, Procedures: loaded.Procedures, Unknown: loaded.Unknown, Incomplete: loaded.Incomplete,
-		Secrets: secrets, IntentDir: loaded.IntentDir, Allocs: loaded.Allocs, InputCounts: loaded.InputCounts, Hashes: loaded.Hashes}
+		Secrets: secrets, IntentDir: loaded.IntentDir, Allocs: loaded.Allocs, InputCounts: loaded.InputCounts, Hashes: loaded.Hashes, Commands: commands(loaded)}
 }
 
 // nextHashes は次の cycle と比べるハッシュの marks。ハッシュを知らない cycle は前の値を保つ。
@@ -906,4 +923,15 @@ func nextHashes(now record.Hashes, marks record.Marks) *record.Hashes {
 		return marks.Hashes
 	}
 	return &now
+}
+
+func commands(loaded *load.Loaded) map[string]string {
+	if loaded.Config == nil || len(loaded.Config.Commands) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(loaded.Config.Commands))
+	for n, c := range loaded.Config.Commands {
+		out[n] = c.Exec
+	}
+	return out
 }
