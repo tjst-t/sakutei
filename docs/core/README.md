@@ -159,7 +159,7 @@ resources:
           - {phase: after,  when: 'check(bgp-up)'}
 ```
 
-この例の `probe` provider は未実装（§8.1）。いまは到達の確認を `check(<名前>)`（`cli.WithCheck` で組み込む）か、ほかの provider の Resource の `observe(…)`・`present(…)` で書く。
+この例の `probe` は provider `probe`（§7.1）。接続を拒否されれば `reachable: false`、時間切れなどで判断できなければ Unknown を返すので、届かないときは `after` が通らず Commit しない。式で書けない確認（相手の機器から見た経路）は `check(<名前>)`（`cli.WithCheck` で組み込む）で書く。
 
 ```go
 type ID struct{ Type, Name string } // Type は "<provider>/<kind>"
@@ -1044,9 +1044,9 @@ provider の作者は、自分の provider と fake の相手（またはモッ�
 | guest-os | `guest-os`（type `os`、ID はホストの名前） | 観測だけ。marks は Resource の field（`markers`：名前 → 絶対パス）。中身は観測の `marker` で、Condition は `observe(guest/os/<host>).marker.<名前>` で読む。コアは宣言を Observe に渡さないので、Validate が宣言の `markers` を覚えて Observe が読む。ホストは settings の `hosts`（接続設定だけ、`sdk/hostexec`） | E-E4・E-A8 |
 | metrics-probe | `metrics-probe` | 観測だけ。比べ方は provider の設定でなく Condition に移す（provider は値を返すだけ） | E-H4・N-T4 |
 | secret backends（vault-kv2・command・file） | `vault-kv2`・`command`（パッケージ `providers/secretbackend`）・`file`（コアに組み込み） | 世代を返す `Generation` と `Resolve` のまま | E-G3・E-G4 |
-| （新規）台帳 | `ledger`。**未実装**（§8.1） | 観測できない資産（紙の台帳・テープ・旧機器）を宣言だけで持つ。観測は台帳のファイルの「最後に確認した日からの経過」だけを返し、List と Apply を持たない（消さない・触らない） | E-I4・N-I6・N-C6・N-B19 |
-| （新規）secret の生成 | `secret/generate`。**未実装**（§8.1） | Apply が乱数のパスワードや鍵対を作って secret backend に置く。宣言には参照だけ | N-G9・N-G8・N-C10 |
-| （新規）到達の観測 | `probe`。**未実装**（§8.1） | tcp・ssh・http の到達を観測だけで返す。v2 で nftables・netconf の中にあった到達の確認をここに集め、Condition から読む | E-B13・N-B17 |
+| （新規）台帳 | `ledger`（type `asset`、ID は台帳の資産の名前） | 観測できない資産（紙の台帳・テープ・旧機器）を宣言だけで持つ。観測は人が書く台帳のファイル（settings の `file`）の `verified_at` から、`verified_at` と「最後に確認した日からの経過」`since_verified` だけを返す。台帳に無ければ Absent（観測だけの type なので、ずれとして報告する）、台帳を読めなければ Unknown。List と Apply を持たず、Delete は拒否する（消さない・触らない）。古さは Condition で読む（`observe(tapes/asset/tape-0001).since_verified < "2160h"`） | E-I4・N-I6・N-C6・N-B19 |
+| （新規）secret の生成 | `secret/generate`（type `password`・`keypair`、ID は置き場の中のパス） | Apply が乱数のパスワードや鍵対を作って secret backend の置き場（settings の `store`：`vault-kv2` か `file`）に置く。宣言には参照だけ。無いときだけ作り、あれば上書きしない（vault-kv2 は check-and-set、file はリンク）。観測は有無と世代だけで、値は読まない。生成の決まり（`length`・`charset`・`algorithm`・`bits`）は作るときだけ使う。作り直しは `Invoker` の `rotate`（破壊的）で、世代が変わるので使う側は次の cycle に Apply し直す。List を持たず、Delete は拒否する | N-G9・N-G8・N-C10 |
+| （新規）到達の観測 | `probe`（type `tcp`・`ssh`・`http`） | tcp・ssh・http の到達を観測だけで返す。v2 で nftables・netconf の中にあった到達の確認をここに集め、Condition から読む（`observe(probe/tcp/fw1:22).reachable`）。相手が答えれば `reachable: true`（ssh は `banner`、http は `status` も）、接続を拒否されれば `reachable: false`。時間切れ・名前を引けない・TLS の検証の失敗・ssh のバナーが無いは Unknown（届かないのか自分の側の故障なのか分からない、不変条件 3） | E-B13・N-B17 |
 | fakeprovider | `sdk/fake`（module 名 `fake`） | 故障の注入を足す | E-P1 |
 
 ### 7.2 コアの機能
@@ -1113,4 +1113,3 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
 | SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |
 | `sdk/fake` の遅さの注入 | §6.2 | 観測の並び・失敗・ineffective Apply だけ注入できる |
-| 新規のモジュール `ledger`・`secret/generate`・`probe` | §7.1 | 無い。到達の確認は `check(<名前>)`（`cli.WithCheck`）か、ほかの provider の観測で書く |

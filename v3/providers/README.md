@@ -20,6 +20,7 @@ v3 のコアの外に置くモジュールをまとめた Go モジュール `gi
 | 8e | `postgresql`・`sqlmigrate`・`ldap` |
 | 8f | `s3`・`ansible`・`template-file` |
 | 9 | v2 の intent の書き直し `sakutei-migrate` と、import・同期のツール `sakutei-import` |
+| 新規（#243） | `ledger`・`secret/generate`・`probe`（v2 に無かったモジュール、§7.1 の（新規）の行） |
 
 ## 目次
 
@@ -32,6 +33,7 @@ v3 のコアの外に置くモジュールをまとめた Go モジュール `gi
 - [guest-os](#guest-os)
 - [postgresql・sqlmigrate・ldap](#postgresqlsqlmigrateldap)
 - [s3・ansible・template-file](#s3ansibletemplate-file)
+- [ledger・secret/generate・probe](#ledgersecretgenerateprobe)
 - [Expand と secret backend](#expand-と-secret-backend)
 - [sink と承認ツール](#sink-と承認ツール)
 - [移行と import のツール](#移行と-import-のツール)
@@ -62,6 +64,9 @@ v3 のコアの外に置くモジュールをまとめた Go モジュール `gi
 | `s3` | S3 互換のバケット（SigV4 は標準ライブラリで実装）。type `bucket`。Range は `args.endpoint`・`args.prefix`。偽の S3 は `s3/s3test`。詳しくは [s3・ansible・template-file](#s3ansibletemplate-file)（E-C1・N-C7・E-G5・E-K1・E-K2・E-C3） |
 | `ansible` | 専用の provider が無い雑多な設定を、Ansible のモジュール 1 つで扱う最小階級の provider（module 名 `ansible`）。type `call`。観測は `--check --diff` で流す。List・prune・Delete を持たない（E-E3・N-E5・E-K1） |
 | `templatefile` | テンプレート（text/template）に台ごとの値を入れたファイルを書き出す（module 名 `template-file`）。type `file`。List を持たず、Delete は拒否する（E-E5・N-E8・E-K1） |
+| `ledger` | 観測できない資産（紙の台帳・テープ・旧機器）を宣言だけで持つ（module 名 `ledger`）。type `asset`（ID は台帳の `assets` のキー、観測だけ）。観測は人が書く台帳のファイルの `verified_at` から、field `verified_at`・`since_verified`（経過）だけ。List と Apply を持たず、Delete は拒否する（E-I4・N-I6・N-C6・N-B19） |
+| `secretgen` | secret を生成して置き場（`vault-kv2` か `file`）に書く（module 名 `secret/generate`）。type `password`・`keypair`。Apply は無いときだけ作り、上書きしない。作り直しは `core.Invoker` の `rotate`（破壊的）。観測は有無と世代だけで値を読まない。List を持たず、Delete は拒否する（N-G9・N-G8・N-C10・E-G2） |
+| `probe` | tcp・ssh・http の到達を観測するだけ（module 名 `probe`）。type `tcp`・`ssh`・`http`、field `reachable`（ssh は `banner`、http は `status` も）。拒否は `reachable: false`、時間切れなどの判断できないものは Unknown。List・Apply・Delete を持たない（E-B13・N-B17） |
 
 redfish の type：
 
@@ -84,7 +89,7 @@ redfish の一回きりの操作（`core.Invoker`）：
 | `expanders/template` | Expand `go:template`。intent の `templates:` のテンプレートを、台の一覧（外部入力の `for_each` か intent の `items`）の 1 件ごとに宣言にする。全台に共通の値は `vars` に 1 か所で書く。外部入力が届かなければ宣言を作らず Uncertain（E-A11・N-A14・N-E7・N-B15・E-K3） |
 | `expanders/netpolicy` | Expand `go:netpolicy`。intent の `network_policy:`（networks・allows・targets、domain・interfaces、reason・tags）を検査し、realizer ごとに nftables の base chain に展開する。重なり・reason の無い例外・重複・宣言に無いネットワーク・domain をまたぐ許可は Reject、隠れた許可・通らない許可は Warn。ほかの realizer は `netpolicy.WithRealizer` で足す（E-B5） |
 | `expanders/compat` | Expand `go:compat`。intent の `compatibility:`（部品のバージョンの compatibility table）。望む組み合わせが表に無ければ Reject。1 つずつ更新する途中の組み合わせは depends_on の `when` で待たせる（E-A7） |
-| `secretbackend` | secret backend `vault-kv2`（Vault KV v2・OpenBao。token のファイルか AppRole、世代は KV のバージョン）と `command`（外部コマンド。世代は正の整数）。到達できなければエラーを返し、コアがその secret に依る宣言をその cycle は Unknown にする（E-G3・E-G4・E-O2・N-O2） |
+| `secretbackend` | secret backend `vault-kv2`（Vault KV v2・OpenBao。token のファイルか AppRole、世代は KV のバージョン）と `command`（外部コマンド。世代は正の整数）。到達できなければエラーを返し、コアがその secret に依る宣言をその cycle は Unknown にする。`vault-kv2` の書き込み（`Vault.Write`、check-and-set）は `secret/generate` だけが使う（E-G3・E-G4・E-O2・N-O2） |
 | `sinks/alertmanager` | sink `alertmanager`。Alertmanager の API v2 に、今 firing の一覧を cycle ごとに `endsAt = 今 + ttl` で送り直す。resolved と、設定した edge Event は 1 回だけ送る。複数の宛先（`urls`）の全部に送り、1 台でも受け取れば送信できたとみなす（E-H2・E-T3） |
 | `sinks/syslog` | sink `syslog`。RFC 5424 で 1 件ずつ送る（TCP では octet-counting、TLS は RFC 5425）。`streams: [audit]` なら audit のハッシュチェーンの行をそのまま MSG に入れる（facility 13。受け手でチェーンをたどれる）。通し番号は `[meta sequenceId]`（E-L1・N-L1） |
 | `sinks/metrics` | sink `metrics`。CycleDone と今の firing の一覧から Prometheus の値を作り、`/metrics` で公開する。数えていない値は出さない。listen は最初に送られたときに始める。TLS・クライアント証明書・読み取り専用の token・外向きの平文の明示は `listen.read` と同じ（E-H3・N-L4） |
@@ -1190,6 +1195,112 @@ step：
 7. 消すのはモジュールの引数：`state: absent` の lineinfile が行を消し、次の plan は宣言どおり。
 
 2026-11-03 に Linux 7.0・ansible-core 2.21.5 で 7 step とも通した（約 37 秒）。
+
+## ledger・secret/generate・probe
+
+v2 に無かった 3 つのモジュール（設計 §7.1 の（新規）の行、#243）。
+
+### ledger
+
+type `asset`（観測だけ）：
+
+- ID は台帳のファイルの `assets` のキー。
+- field（どれも観測だけ。宣言に fields は書けない）：`verified_at`（最後に確認した時刻。RFC 3339 の UTC）・`since_verified`（そこからの経過。Duration）。
+- 台帳は人が書く YAML。`verified_at` は `YYYY-MM-DD`（UTC の 0 時）か RFC 3339。ほかのキー（`by`・`note` など）は読まない。
+- 台帳に載っていれば Present、載っていなければ Absent（観測だけの type なので、plan は「宣言にあるが観測では Absent」のずれとして報告する）。台帳のファイルが無い・壊れている・`verified_at` が無いか読めないか未来なら Unknown。
+- List と Apply を持たず、Delete は拒否する。Range・fields・`ensure: absent` は読み込み時にエラーにする。資産の属性は `labels` に書く。
+- 確認の古さは Condition で読む（`observe(tapes/asset/tape-0001).since_verified < "2160h"`）。依存の `when`・Procedure の `wait` に書く。
+
+### secret/generate
+
+type：
+
+| type | ID | field（作るときだけ使う。観測できないので比べない） |
+|---|---|---|
+| `password` | 置き場の中のパス（vault-kv2 は `<secret のパス>[#<key>]`、key の既定は `value`） | `length`（8〜4096、既定 32）・`charset`（`alnum`（既定）・`hex`・`printable`） |
+| `keypair` | 置き場の中のパス（vault-kv2 は `#<key>` を書かない） | `algorithm`（`ed25519`（既定）・`rsa`）・`bits`（rsa だけ。2048・3072（既定）・4096） |
+
+- 鍵対の秘密鍵は PKCS #8 の PEM、公開鍵は OpenSSH の `authorized_keys` の 1 行。vault-kv2 は key `private_key`・`public_key` に、file はファイル `<パス>` と `<パス>.pub` に書く。
+- 観測は置き場にあるか（Present・Absent）と世代（field `generation`。secret backend の `Generation` と同じ値）だけ。値は読まない。置き場に届かない・file の `dir` が無いは Unknown（作り直さない）。
+- Apply は無いときだけ作る。あれば書かない（vault-kv2 は check-and-set の `cas: 0`、file は一時ファイルからリンクで置く）。`length` などを変えても作り直さない。
+- 作り直しは `core.Invoker` の `rotate`（破壊的。Procedure の `invoke` から呼ぶ。args は書けず、生成の決まりは宣言のもの）。vault-kv2 は今のバージョンを `cas` にして書く。世代が変わるので、使う側の宣言は次の cycle に新しい値で Apply される。
+- 値は Event・audit・plan・Record・ログ・エラーの文に出さない（不変条件 27）。
+- List を持たず（Range は書けない）、Delete は拒否する（`ensure: absent` は読み込み時にエラーにする）。
+- vault-kv2 のパスは生成した secret だけに使う。観測はパスのメタデータだけを読むので、ほかの key があれば Present と答える。
+- 使う側の宣言は、作った cycle のうちは世代を読めないので Unknown になり、次の cycle に Apply される。`depends_on` を書けば待ちとして見える。
+- 置き場への書き込みの credential（settings の `store`）は、使う側が読む `secret_backends` のものと分けられる。
+
+### probe
+
+type（どれも観測だけ。宣言に fields は書けない）：
+
+| type | ID | field |
+|---|---|---|
+| `tcp` | `<ホスト>:<ポート>` | `reachable` |
+| `ssh` | `<ホスト>[:<ポート>]`（既定 22） | `reachable`・`banner`（`SSH-2.0-` で始まる行） |
+| `http` | URL（`http://`・`https://`） | `reachable`・`status`（HTTP のステータス。リダイレクトは追わない） |
+
+観測の答え：
+
+| 相手の様子 | 答え |
+|---|---|
+| 接続できた・ssh のバナーを読めた・http の応答を受けた（5xx も） | Present、`reachable: true` |
+| 接続を拒否された（RST） | Present、`reachable: false` |
+| 時間切れ・名前を引けない・経路が無い・接続のあと切られた・TLS の検証の失敗・ssh のバナーが無いか形が違う | Unknown（届かないのか自分の側の故障なのか分からないので `reachable: false` と答えない） |
+
+- だから `reachable == true` も `reachable == false` も、時間切れでは真にならない（Condition の三値）。confirm の `after` は通らず、Commit しない。
+- settings はつなぎ方だけ：`timeout`（1 つの確認の上限、既定 5s）・`hosts`（ID のホスト名 → アドレス）・`ca_file` か `insecure_skip_verify`（https）。確かめる相手は intent の宣言に書く。
+- 1 回の Observe で同時に 16 まで確かめる。結果を cycle をまたいで持たない。
+- Range・fields・`ensure: absent` は読み込み時にエラーにする。
+
+### 接続設定と intent の例
+
+```yaml
+# config.yaml（接続設定だけ）
+providers:
+  tapes:
+    module: ledger
+    settings: {file: /srv/ledger/tapes.yaml}
+  gen:
+    module: secret/generate
+    settings:
+      store: {module: vault-kv2, settings: {address: "https://vault.example.com:8200", token_file: /etc/sakutei/vault-gen-token}}
+  probe:
+    module: probe
+    settings:
+      timeout: 5s
+      hosts: {fw1: 192.0.2.1}
+secret_backends:
+  vault: {module: vault-kv2, settings: {address: "https://vault.example.com:8200", token_file: /etc/sakutei/vault-token}}
+```
+
+```yaml
+# /srv/ledger/tapes.yaml（人が書く台帳）
+assets:
+  tape-0001: {verified_at: 2026-10-01, by: alice}
+```
+
+```yaml
+# intent
+resources:
+  - type: tapes/asset
+    id: tape-0001
+    labels: {site: a, location: vault-2}
+  - type: gen/password
+    id: db/app#password
+    fields: {length: 32}
+  - type: pg/role
+    id: app
+    fields: {password: {secret: "vault:/db/app#password"}}
+    depends_on: [{id: gen/password/db/app#password}]
+  - type: fw/chain
+    id: fw1/inet/filter/input
+    apply:
+      transaction:
+        confirm:
+          - {phase: before, when: 'observe(probe/tcp/fw1:22).reachable == true'}
+          - {phase: after,  when: 'observe(probe/ssh/fw1).reachable == true'}
+```
 
 ## Expand と secret backend
 

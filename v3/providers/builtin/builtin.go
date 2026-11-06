@@ -30,14 +30,17 @@ import (
 	"github.com/tjst-t/sakutei/v3/providers/guestos"
 	"github.com/tjst-t/sakutei/v3/providers/hostconf"
 	"github.com/tjst-t/sakutei/v3/providers/ldap"
+	"github.com/tjst-t/sakutei/v3/providers/ledger"
 	"github.com/tjst-t/sakutei/v3/providers/metricsprobe"
 	"github.com/tjst-t/sakutei/v3/providers/netconf"
 	"github.com/tjst-t/sakutei/v3/providers/nftables"
 	"github.com/tjst-t/sakutei/v3/providers/postgresql"
+	"github.com/tjst-t/sakutei/v3/providers/probe"
 	"github.com/tjst-t/sakutei/v3/providers/proxmox"
 	"github.com/tjst-t/sakutei/v3/providers/redfish"
 	"github.com/tjst-t/sakutei/v3/providers/s3"
 	"github.com/tjst-t/sakutei/v3/providers/secretbackend"
+	"github.com/tjst-t/sakutei/v3/providers/secretgen"
 	"github.com/tjst-t/sakutei/v3/providers/sinks/alertmanager"
 	"github.com/tjst-t/sakutei/v3/providers/sinks/metrics"
 	"github.com/tjst-t/sakutei/v3/providers/sinks/otlp"
@@ -65,6 +68,9 @@ func Modules() map[string]load.Module {
 		"template-file": templatefile.Module,
 		"ansible":       ansible.Module,
 		"s3":            s3.Module,
+		"ledger":        ledger.Module,
+		secretgen.Name:  secretgen.Module,
+		"probe":         probe.Module,
 		"fake":          fake.Module,
 	}
 }

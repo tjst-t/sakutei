@@ -282,6 +282,12 @@ func (e *statusError) Error() string {
 
 // get は認証付きの GET を送り、2xx の JSON を out に読む。
 func (v *Vault) get(ctx context.Context, path string, q url.Values, out any) error {
+	return v.request(ctx, http.MethodGet, path, q, nil, out)
+}
+
+// request はトークンを付けてリクエストを送る。AppRole のトークンで 403 が返れば、
+// 1 回だけログインし直して送り直す。
+func (v *Vault) request(ctx context.Context, method, path string, q url.Values, body []byte, out any) error {
 	for attempt := 0; ; attempt++ {
 		token, err := v.authToken(ctx)
 		if err != nil {
@@ -290,11 +296,18 @@ func (v *Vault) get(ctx context.Context, path string, q url.Values, out any) err
 		u := *v.base
 		u.Path = strings.TrimRight(u.Path, "/") + path
 		u.RawQuery = q.Encode()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+		var rd io.Reader
+		if body != nil {
+			rd = bytes.NewReader(body)
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
 		if err != nil {
 			return err
 		}
 		req.Header.Set("X-Vault-Token", token)
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
 		err = v.do(req, out)
 		var se *statusError
 		if attempt == 0 && v.tokenFile == "" && errors.As(err, &se) && se.code == http.StatusForbidden {
@@ -306,6 +319,46 @@ func (v *Vault) get(ctx context.Context, path string, q url.Values, out any) err
 		}
 		return err
 	}
+}
+
+// Write は secret（"#<key>" を付けないパス）に data を新しいバージョンとして書き、
+// 書いたバージョン（世代）を返す。cas は check-and-set：0 なら secret が無いとき
+// だけ書き、n（1 以上）なら今のバージョンが n のときだけ書く（secret/generate が
+// 生成した値を置くのに使う。ほかの者が書いた値を上書きしない）。エラーの文に
+// 値を入れない（不変条件 27）。
+func (v *Vault) Write(ctx context.Context, secret string, data map[string]string, cas int64) (string, error) {
+	if strings.Contains(secret, "#") {
+		return "", fmt.Errorf("%s: Write のパス %q に #<key> を書かない（key は data に書く）", VaultKV2, secret)
+	}
+	secret, _, err := SplitKey(secret)
+	if err != nil {
+		return "", err
+	}
+	if cas < 0 {
+		return "", fmt.Errorf("%s: cas %d は 0 以上", VaultKV2, cas)
+	}
+	payload, err := json.Marshal(map[string]any{"options": map[string]any{"cas": cas}, "data": data})
+	if err != nil {
+		return "", errors.New("書く値を JSON にできない")
+	}
+	var out struct {
+		Data struct {
+			Version int64 `json:"version"`
+		} `json:"data"`
+	}
+	if err := v.request(ctx, http.MethodPost, "/v1/"+v.mount+"/data/"+escapePath(secret), nil, payload, &out); err != nil {
+		return "", fmt.Errorf("%s: %s に書けない: %w", VaultKV2, secret, err)
+	}
+	if out.Data.Version <= 0 {
+		return "", fmt.Errorf("%s: %s を書いた応答にバージョンが無い", VaultKV2, secret)
+	}
+	return strconv.FormatInt(out.Data.Version, 10), nil
+}
+
+// NotFound は err が「その secret かバージョンが無い」（HTTP 404）かを返す。
+func NotFound(err error) bool {
+	var se *statusError
+	return errors.As(err, &se) && se.code == http.StatusNotFound
 }
 
 func (v *Vault) do(req *http.Request, out any) error {

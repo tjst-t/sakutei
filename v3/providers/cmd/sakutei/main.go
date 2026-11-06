@@ -16,7 +16,7 @@
 // cli.Main(With…)、E-O4・E-S4）。
 //   - 実の provider：dnszone・hostconf・nftables・redfish・metrics-probe・netconf・
 //     cli-device・guest-os・proxmox・postgresql・sqlmigrate・ldap・s3・ansible・
-//     template-file
+//     template-file・ledger・secret/generate・probe
 //   - Expand のモジュール：template・netpolicy（realizer は nftables・proxmox-fw）・compat
 //   - secret backend：vault-kv2・command
 //   - Events の sink：alertmanager・syslog・metrics・otlp
