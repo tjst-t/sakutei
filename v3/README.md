@@ -94,7 +94,7 @@ $ cd v3 && go run ./cmd/sakutei           --intent <dir> --config <file> --recor
 $ cd v3 && go run ./cmd/sakutei wake      --record <dir>
 $ cd v3 && go run ./cmd/sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--json]
 $ cd v3 && go run ./cmd/sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--json]
-$ cd v3 && go run ./cmd/sakutei status    --intent <dir> --config <file> --record <dir> [--json]
+$ cd v3 && go run ./cmd/sakutei status    --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]
 $ cd v3 && go run ./cmd/sakutei audit verify --record <dir>
 $ cd v3 && go run ./cmd/sakutei approve   <request-id> --record <dir> --as <名前> [--comment …]
 $ cd v3 && go run ./cmd/sakutei reject    <request-id> --record <dir> --as <名前> --comment …
@@ -692,7 +692,7 @@ $ sakutei --intent intent --config config.yaml --record /var/lib/sakutei/observe
 $ sakutei --intent intent --config config.yaml --record /var/lib/sakutei/advance  --policy-set advance
 ```
 
-- daemon・`reconcile`・`plan` が `--policy-set <name>` を取る。組を選べば、その組の Policy だけで判定する（Procedure を進めるかも同じ）。選ばなければ `policies:` の全部で、組の中にその場で書いた Policy は使わない。
+- daemon・`reconcile`・`plan`・`status` が `--policy-set <name>` を取る。組を選べば、その組の Policy だけで判定する（Procedure を進めるかも同じ）。選ばなければ `policies:` の全部で、組の中にその場で書いた Policy は使わない。
 - 宣言に無い組の名前は、読み込み時にエラーにする（終了コード 2。`--policy-set: 組 "…" は intent の policy_sets: に無い（ある組: …）`）。`policies:` に無い名前を並べた組・中身の無い組・1 つの組に同じ Policy を 2 回も reject する。Policy の名前は `policies:` と全部の組を通して 1 つ。
 - Record は組ごとに分ける。最初の cycle が Record の `policy_set.json` に組の名前を書き、別の組の daemon・`reconcile` はその Record では何もせずに終える（終了コード 1。daemon の 2 つ目以降の cycle は、その cycle をエラーにする）。同じ組の daemon どうしは、今までどおりロックを取った 1 つだけが進める。`plan` は書かないので、どの Record も読める。組を変えるときは、その Record を使う daemon を止めて `policy_set.json` を消す。
 - 一時的な Policy（`freeze`）と承認は、効かせたい組の Record に書く（`--record` でその組の Record を指す）。

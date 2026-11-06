@@ -56,7 +56,7 @@ const usage = `使い方:
   sakutei           --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]   # daemon
   sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--json]
   sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--json]
-  sakutei status    --intent <dir> --config <file> --record <dir> [--json]
+  sakutei status    --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]
   sakutei wake      --record <dir>
   sakutei audit verify --record <dir>
   sakutei approve   <request-id> --record <dir> --as <名前> [--comment …]

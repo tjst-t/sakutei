@@ -454,7 +454,7 @@ type Policy struct {
 | `allow` | 大量の正当な作業のための、通常の budget とは別の枠。budget の免除ではない（max_count で数えて止まる）。決まりは次のとおり：<br>・allow の Policy は、該当する変更を縛らない。window の中で承認がそろい、cooling-off が過ぎたときだけ開く。<br>・開いた allow に入れた変更は、通常の budget に数えない。通常の budget を超えても halt しない（halt するのは宣言の外の想定外の大量変更）。宣言の外は通常の budget で数える。<br>・枠は実行の直前に使い（Record の marks の `lanes`）、失敗しても戻さない。<br>・`reimage` は、同じ type・同じラベルの削除と作成の対を 1 と数える。<br>・承認は Policy ごとに 1 つの依頼（変更ごとではない）。`approval.cooling_off` は宣言を初めて見た時刻から数える。`quorum` を書かず `cooling_off` だけなら、承認者を置かない allow。<br>・`select: {all: true}` は reject する | E-J2・E-A9・N-J2・N-A12・N-E9 |
 | `until`・`reason`・`by` | 一時的な Policy。期限で消える。読めなければ止める側に寄せる | E-J4・N-Q1・E-R2・N-R1 |
 | 合わせ方 | 複数が該当すれば、最も厳しいものが勝つ（report は apply より、承認ありは無しより、小さい budget は大きい budget より） | E-J5・E-S1 |
-| `policy_sets` と `--policy-set` | 同じ intent で、観測だけの daemon と進める daemon を並べる。決まりは次のとおり：<br>・組は、組の名前 → その組で使う Policy の並び。並びには `policies:` の Policy の名前か、その組だけで使う Policy をその場で書く。<br>・`--policy-set` で組を選んだ daemon（plan・reconcile も）は、組の Policy だけで判定する。選ばなければ `policies:` の全部（組の中にその場で書いた Policy は使わない）。<br>・宣言に無い名前は reject する（終了コード 2）。`policies:` に無い名前を並べた組・中身の無い組も reject する。Policy の名前は `policies:` と全部の組を通して 1 つ（同じ名前の Policy が組によって違う中身を持たない。plan・audit・承認の依頼は Policy の名前で引く）。<br>・Record は組ごとに分ける（§3.9）。<br>・一時的な Policy と承認は、効かせたい組の Record に書く。<br>・組どうしで進める範囲が重ならないように書くのは人。コアは確かめない（同じ Resource を 2 つの組が apply にすれば、どちらの daemon も書く） | E-M5・N-M7・E-S5・E-J11 |
+| `policy_sets` と `--policy-set` | 同じ intent で、観測だけの daemon と進める daemon を並べる。決まりは次のとおり：<br>・組は、組の名前 → その組で使う Policy の並び。並びには `policies:` の Policy の名前か、その組だけで使う Policy をその場で書く。<br>・`--policy-set` で組を選んだ daemon（plan・reconcile・status も）は、組の Policy だけで判定する。選ばなければ `policies:` の全部（組の中にその場で書いた Policy は使わない）。<br>・宣言に無い名前は reject する（終了コード 2）。`policies:` に無い名前を並べた組・中身の無い組も reject する。Policy の名前は `policies:` と全部の組を通して 1 つ（同じ名前の Policy が組によって違う中身を持たない。plan・audit・承認の依頼は Policy の名前で引く）。<br>・Record は組ごとに分ける（§3.9）。<br>・一時的な Policy と承認は、効かせたい組の Record に書く。<br>・組どうしで進める範囲が重ならないように書くのは人。コアは確かめない（同じ Resource を 2 つの組が apply にすれば、どちらの daemon も書く） | E-M5・N-M7・E-S5・E-J11 |
 | `observe_every` | 遅い装置の観測を間引く（任意。初回・未収束・desired が変わった cycle は必ず観測）。**未実装**（§8.1） | E-N2 |
 | `cycle.interval`・`stuck_after` | cycle の間隔と、続いた状態を stuck に上げる cycle 数 | E-J11・E-H1 |
 | provider のバージョンでの停止 | バージョンが変わった provider の操作（Procedure の起動と書く step を含む）は、その cycle を report にする。その cycle に差分が出なければ新しいバージョンを受け入れ、出たら halt して `sakutei accept-version <provider>` まで report。差分が出なくても観測できないもの（Unknown・Converging・List が不完全な Range）があれば、受け入れずに次の cycle を待つ。受け入れたバージョンと待っているバージョンは Record の marks（`provider_versions`）に置き、受け入れは audit に残す。marks に無い provider（初めての cycle・Record を失った）も受け入れていないものとして扱う | E-J12・N-S1・N-P3 |
@@ -903,7 +903,7 @@ $ sakutei audit verify
 | `--intent <dir>` | intent のディレクトリ |
 | `--config <file>` | 接続設定（config ファイル） |
 | `--record <dir>` | Record のディレクトリ |
-| `--policy-set <name>` | 使う Policy の組（宣言に無ければ reject）。省けば `policies:` の全部。daemon・`reconcile`・`plan` が取る |
+| `--policy-set <name>` | 使う Policy の組（宣言に無ければ reject）。省けば `policies:` の全部。daemon・`reconcile`・`plan`・`status` が取る |
 | `--once` | 1 cycle だけ回して終わる（`reconcile` のフラグで、既定 true） |
 | `--json` | 出力を JSON に |
 

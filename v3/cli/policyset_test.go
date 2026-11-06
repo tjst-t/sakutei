@@ -18,6 +18,7 @@ import (
 	"bytes"
 	"context"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -149,6 +150,28 @@ func TestDaemonPolicySet(t *testing.T) {
 	// 進める daemon は、観測だけの daemon の Record では始めない。
 	code, _, errOut := runCLI("--intent", e.intent, "--config", e.config, "--record", e.record, "--policy-set", "advance")
 	if code != cli.ExitError || !strings.Contains(errOut, `組 "observer" の daemon が使っている`) {
+		t.Fatalf("exit=%d %s", code, errOut)
+	}
+}
+
+// status も組を選んで判定する（§5.5、#232）。plan と同じく何も書かないので、どの組の
+// Record も読める。宣言に無い組は reject する。
+func TestStatusPolicySet(t *testing.T) {
+	e := setupPolicySets(t)
+	before := snapshot(t, e.root)
+	code, out, errOut := runCLI("status", "--intent", e.intent, "--config", e.config, "--record", e.record, "--policy-set", "observer", "--json")
+	if code != cli.ExitOK || !strings.Contains(out, "policy all-report は report") || strings.Contains(out, `"action": "apply"`) {
+		t.Fatalf("observer exit=%d %s\n%s", code, errOut, out)
+	}
+	code, out, errOut = runCLI("status", "--intent", e.intent, "--config", e.config, "--record", e.record, "--policy-set", "advance", "--json")
+	if code != cli.ExitOK || !strings.Contains(out, `"action": "apply"`) || strings.Contains(out, "all-report") {
+		t.Fatalf("advance exit=%d %s\n%s", code, errOut, out)
+	}
+	if !reflect.DeepEqual(snapshot(t, e.root), before) {
+		t.Fatal("status が書いた")
+	}
+	code, _, errOut = runCLI("status", "--intent", e.intent, "--config", e.config, "--record", e.record, "--policy-set", "nope")
+	if code != cli.ExitRejected || !strings.Contains(errOut, `組 "nope" は intent の policy_sets: に無い`) {
 		t.Fatalf("exit=%d %s", code, errOut)
 	}
 }
