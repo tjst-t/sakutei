@@ -105,7 +105,7 @@ v2 は 303 件のユースケースのほとんどを満たした。ただし同
 | 7 確認 | settle を待って読み直し、効いたかを見る。効かなければ回数を数える。上流が効いたら、観測できなかった下流を同じ cycle に再観測して Apply する（上限つき） | ineffective Apply の回数が上限に達したら halt する |
 | 8 記録と通知 | audit のハッシュチェーンに追記する。marks・Procedure の進捗・通知の状態・health を Record に書く。状態の変わった Event を outbox に積む。ロックを放す | Record に書けなければ、その cycle に開いた allow・承認を使わない（実行の前に書く） |
 
-`plan` は Phase 1〜5 を実行する。何も書かず、何も消費しない（budget・allow・承認を減らさない）。`status` サブコマンドは Phase 1〜4 の結果と Record の状態を出す設計だが、未実装（§8.1）。daemon の最後の cycle の結果は read-only HTTP API の `/status` で読める。
+`plan` は Phase 1〜5 を実行する。何も書かず、何も消費しない（budget・allow・承認を減らさない）。`status` サブコマンドは Phase 1〜4 の結果と Record の状態（承認待ち・一時的な Policy・Procedure の進捗・health）を出す。daemon が動いていなくても使え、plan と同じく何も書かず、何も消費せず、ロックを取らない。`--json` の形は read-only HTTP API の `/status`（daemon の最後の cycle の結果）と同じで、cycle が Record に書いた結果（Event・sink への送信）だけを持たない。終了コードは plan と同じ（計算できれば 0）。
 
 ### 2.2 one-shot 実行と daemon
 
@@ -905,7 +905,7 @@ $ sakutei audit verify
 | `--once` | 1 cycle だけ回して終わる（`reconcile` のフラグで、既定 true） |
 | `--json` | 出力を JSON に |
 
-サブコマンド：`sakutei`（daemon。`sakutei --intent …` で起動）・`plan`・`reconcile`・`status`・`wake`・`freeze`/`unfreeze`・`approve`/`reject`/`approvals`・`start`/`cancel`・`accept-version`・`alloc release`・`audit verify`。このうち `status` は未実装（§8.1）。
+サブコマンド：`sakutei`（daemon。`sakutei --intent …` で起動）・`plan`・`reconcile`・`status`・`wake`・`freeze`/`unfreeze`・`approve`/`reject`/`approvals`・`start`/`cancel`・`accept-version`・`alloc release`・`audit verify`。
 
 one-shot 実行の終了コード（E-J14）：
 
@@ -1108,7 +1108,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
 | 原因の 3 分類（宣言・外部入力・ずれ）・Expand の入力と出力のハッシュ・`--expect-revision`・audit の `cause`・`intent_revision` | §2.1 Phase 4・§3.8・§5.1 | 原因を付けない |
-| `status` サブコマンド | §2.1・§5.5 | daemon の `/status` だけ |
 | `policy_sets` と `--policy-set` | §3.6・§5.5 | intent の最上位の field として reject する |
 | Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
 | Procedure の `trigger: {policy: …}`・`trigger: before_delete`・step `exec`・`on_failure` の rollback・`disruption` と Event `Disruption` | §3.7・§5.2 | `trigger` は `on_drift`・`manual`、`on_failure` は `halt` だけ。ほかは reject する |

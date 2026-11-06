@@ -14,7 +14,7 @@
 
 // Package cli は sakutei の CLI のエントリポイント（設計 §5.4・§5.5）。provider の
 // モジュールは WithModule で組み込む（E-O4・E-S4）。サブコマンドは sakutei（daemon）・
-// plan・reconcile・wake・audit verify と、Stage 5 で足した人の判断（approve・reject・
+// plan・reconcile・status・wake・audit verify と、Stage 5 で足した人の判断（approve・reject・
 // approvals・freeze・unfreeze・start・cancel）。
 package cli
 
@@ -56,6 +56,7 @@ const usage = `使い方:
   sakutei           --intent <dir> --config <file> --record <dir> [--json]   # daemon
   sakutei plan      --intent <dir> --config <file> [--record <dir>] [--json]
   sakutei reconcile --intent <dir> --config <file> --record <dir> [--once] [--json]
+  sakutei status    --intent <dir> --config <file> --record <dir> [--json]
   sakutei wake      --record <dir>
   sakutei audit verify --record <dir>
   sakutei approve   <request-id> --record <dir> --as <名前> [--comment …]
@@ -161,6 +162,8 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts ...O
 		return runPlan(ctx, args[1:], stdout, stderr, o)
 	case "reconcile":
 		return runReconcile(ctx, args[1:], stdout, stderr, o)
+	case "status":
+		return runStatus(ctx, args[1:], stdout, stderr, o)
 	case "audit":
 		if len(args) < 2 || args[1] != "verify" {
 			fmt.Fprintln(stderr, "sakutei audit: サブコマンドには verify を指定する")
@@ -192,7 +195,7 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts ...O
 		}
 		return runAllocRelease(ctx, args[2:], stdout, stderr, o)
 	default:
-		fmt.Fprintf(stderr, "sakutei: 不明なサブコマンド %q（使えるもの: plan, reconcile, wake, audit verify, approve, reject, approvals, freeze, unfreeze, start, cancel, accept-version, alloc release。daemon は sakutei --intent …）\n", args[0])
+		fmt.Fprintf(stderr, "sakutei: 不明なサブコマンド %q（使えるもの: plan, reconcile, status, wake, audit verify, approve, reject, approvals, freeze, unfreeze, start, cancel, accept-version, alloc release。daemon は sakutei --intent …）\n", args[0])
 		return ExitError
 	}
 }
@@ -291,8 +294,53 @@ func runPlan(ctx context.Context, args []string, stdout, stderr io.Writer, o *op
 	return ExitOK
 }
 
+// runStatus は daemon が動いていなくても状態を出す（§2.1・§5.3）。intent・接続設定・
+// Record を読んで観測し、daemon の /status と同じ形の結果（Resource ごとの状態・該当した
+// Policy・unmanaged・承認待ち・Procedure の進捗）を出す。組み立ては daemon の /plan と
+// 同じ decide で、JSON は /status と同じ plan.Result.WriteJSON。plan と同じく何も書かず、
+// 何も消費せず、ロックも取らない（不変条件 30）。cycle の Phase 8 で作るもの（Event・
+// sink への送信）は無い。終了コードは plan と同じ。
+func runStatus(ctx context.Context, args []string, stdout, stderr io.Writer, o *options) int {
+	c := newFlags("status", stderr)
+	if !c.parse("status", args, stderr, true) {
+		return ExitError
+	}
+	loaded, code, _ := loadIntent(ctx, "status", c, stderr, o)
+	if loaded == nil {
+		return code
+	}
+	// daemon の cycle と同じ判定にする（critical の step を進められるものとして見る、§2.2）。
+	r, err := decide(ctx, loaded, *c.recd, o.clock, true)
+	if err != nil {
+		fmt.Fprintf(stderr, "警告: %v\n", err)
+	}
+	r.Verb = "status"
+	if !write(r, *c.asJSON, stdout, stderr, "status") {
+		return ExitError
+	}
+	if !*c.asJSON {
+		writeHealth(stdout, stderr, *c.recd)
+	}
+	return ExitOK
+}
+
+// writeHealth は Record の health（最後の cycle と続いたエラー、E-K11）を 1 行で書く。
+func writeHealth(stdout, stderr io.Writer, recd string) {
+	h, err := record.ReadHealth(recd)
+	switch {
+	case err != nil:
+		fmt.Fprintf(stderr, "警告: Record の health を読めない: %v\n", err)
+	case h.LastCycle.IsZero():
+		fmt.Fprintln(stdout, "Record: まだ cycle を回していない")
+	case h.ConsecutiveErrors > 0:
+		fmt.Fprintf(stdout, "Record: 最後の cycle %s・続いたエラー %d（%s）\n", h.LastCycle.Format(time.RFC3339), h.ConsecutiveErrors, h.LastError)
+	default:
+		fmt.Fprintf(stdout, "Record: 最後の cycle %s・エラーなし\n", h.LastCycle.Format(time.RFC3339))
+	}
+}
+
 // decide は plan の判定。Record は marks を読むだけ（読めなければ report に寄せ、
-// そのエラーを返す）。plan と daemon の /plan が使う（不変条件 30）。
+// そのエラーを返す）。plan・status と daemon の /plan が使う（不変条件 30）。
 // 引数 daemon は daemon の /plan か（daemon は critical の step を進める、§2.2）。
 func decide(ctx context.Context, loaded *load.Loaded, recd string, clock core.Clock, daemon bool) (plan.Result, error) {
 	var err error

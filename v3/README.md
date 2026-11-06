@@ -50,7 +50,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `sdk/hostexec` | provider SDK の、ホストでコマンドを実行する層（ローカル・ssh・sudo）。ホスト鍵は known_hosts で確かめる。到達できなければ `UnreachableError`。接続設定の `hosts:` の読み方 |
 | `sdk/contract` | provider の契約テスト（`Run`、Transaction の `RunTxn`。§6.2、E-P2） |
 | `sdk/fake` | テスト用の fake provider。Go から観測の結果・List の欠け・Apply の失敗・ineffective Apply・上流の奥の到達できない対象・Delete の refuse・one-shot な操作とその失敗（送信できない・送信できたか分からない・送信の途中で止まる）・two-phase Apply（`Prepare` の失敗・変更が別のものを壊す注入・時間切れの `Expire`）を仕込める。CLI からはモジュール `fake` の state のファイルと `ops` で使う |
-| `cli`・`cmd/sakutei` | CLI。`sakutei`（daemon）とサブコマンド `plan`・`reconcile`・`wake`・`audit verify`・`approve`・`reject`・`approvals`・`freeze`・`unfreeze`・`start`・`cancel`・`accept-version`・`alloc release`。組み込み用の Option は `WithModule`・`WithSink`・`WithCheck`・`WithExpander`・`WithSecretBackend`・`WithAllocator`。`cmd/sakutei` が組み込む provider は `fake` だけ |
+| `cli`・`cmd/sakutei` | CLI。`sakutei`（daemon）とサブコマンド `plan`・`reconcile`・`status`・`wake`・`audit verify`・`approve`・`reject`・`approvals`・`freeze`・`unfreeze`・`start`・`cancel`・`accept-version`・`alloc release`。組み込み用の Option は `WithModule`・`WithSink`・`WithCheck`・`WithExpander`・`WithSecretBackend`・`WithAllocator`。`cmd/sakutei` が組み込む provider は `fake` だけ |
 | `internal/yaml` | 行番号を残す YAML のサブセットのパーサ（ブロック形式と 1 行のフロー形式） |
 
 ### cycle の流れ
@@ -93,6 +93,7 @@ $ cd v3 && go run ./cmd/sakutei           --intent <dir> --config <file> --recor
 $ cd v3 && go run ./cmd/sakutei wake      --record <dir>
 $ cd v3 && go run ./cmd/sakutei plan      --intent <dir> --config <file> [--record <dir>] [--json]
 $ cd v3 && go run ./cmd/sakutei reconcile --intent <dir> --config <file> --record <dir> [--once] [--json]
+$ cd v3 && go run ./cmd/sakutei status    --intent <dir> --config <file> --record <dir> [--json]
 $ cd v3 && go run ./cmd/sakutei audit verify --record <dir>
 $ cd v3 && go run ./cmd/sakutei approve   <request-id> --record <dir> --as <名前> [--comment …]
 $ cd v3 && go run ./cmd/sakutei reject    <request-id> --record <dir> --as <名前> --comment …
@@ -105,7 +106,14 @@ $ cd v3 && go run ./cmd/sakutei accept-version <provider> --record <dir> [--reas
 $ cd v3 && go run ./cmd/sakutei alloc release <pool> <value> --intent <dir> --record <dir> --reason … [--as <名前>]
 ```
 
-`plan` の終了コード：
+`status` は daemon が動いていなくても、intent・接続設定・Record を読んで観測し、daemon の `/status` と同じ内容（Resource ごとの状態・該当した Policy・unmanaged・承認待ち・Procedure の進捗）を出す。
+
+- `--json` の形は `/status` と同じ。組み立ては daemon の `/plan` と同じ関数で、critical の step は daemon と同じく進められるものとして見る。
+- cycle が Record に書いた結果（`events`・`deliveries`）は出さない。
+- 文の出力では、最後に Record の health（最後の cycle・続いたエラー）を 1 行出す。
+- plan と同じく何も書かず、何も消費せず、ロックを取らない。Record のディレクトリが無くても作らない。
+
+`plan`・`status` の終了コード：
 
 | コード | 意味 |
 |---|---|
@@ -180,7 +188,7 @@ read-only HTTP API（`listen.read`）：
 - loopback でない宛先への平文は、`plaintext: true` を書いたときだけ。
 - TLS・クライアント証明書（`tls.client_ca`）・read-only トークン（`auth.tokens_file`、Bearer）を書ける（N-L4）。
 
-サブコマンド `status` はまだ無い（最後の cycle の結果は `/status` で読む）。`freeze`・承認・Procedure は Stage 5 で入った。
+daemon が無くても同じ内容をサブコマンド `status` で出せる（#232）。`freeze`・承認・Procedure は Stage 5 で入った。
 
 ## Stage 4 の決まり
 

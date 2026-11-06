@@ -204,7 +204,7 @@ type Halt struct {
 // Result は plan・reconcile の結果。文と JSON はこの 1 つの構造から作る
 // （不変条件 30）。
 type Result struct {
-	Verb    string        `json:"-"` // 文の頭（plan・reconcile）
+	Verb    string        `json:"-"` // 文の頭（plan・reconcile・status）
 	Changes []Change      `json:"changes"`
 	Summary map[Op]int    `json:"summary"`
 	Ranges  []RangeStatus `json:"ranges,omitempty"`
