@@ -49,7 +49,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `record` | Record のディレクトリ（下の「Record のファイル」を参照） |
 | `sdk/hostexec` | provider SDK の、ホストでコマンドを実行する層（ローカル・ssh・sudo）。ホスト鍵は known_hosts で確かめる。到達できなければ `UnreachableError`。接続設定の `hosts:` の読み方 |
 | `sdk/contract` | provider の契約テスト（`Run`、Transaction の `RunTxn`。§6.2、E-P2） |
-| `sdk/fake` | テスト用の fake provider。Go から観測の結果・List の欠け・Apply の失敗・ineffective Apply・上流の奥の到達できない対象・Delete の refuse・one-shot な操作とその失敗（送信できない・送信できたか分からない・送信の途中で止まる）・two-phase Apply（`Prepare` の失敗・変更が別のものを壊す注入・時間切れの `Expire`）を仕込める。CLI からはモジュール `fake` の state のファイルと `ops` で使う |
+| `sdk/fake` | テスト用の fake provider。Go から観測の結果・List の欠け・Apply の失敗・ineffective Apply・上流の奥の到達できない対象・Delete の refuse・one-shot な操作とその失敗（送信できない・送信できたか分からない・送信の途中で止まる）・two-phase Apply（`Prepare` の失敗・変更が別のものを壊す注入・時間切れの `Expire`）・呼び出しの種類ごとの遅さ（`SetDelay`。待ち方は `SetSleep` で差し替える）を仕込める。CLI からはモジュール `fake` の state のファイルと `ops` で使う |
 | `cli`・`cmd/sakutei` | CLI。`sakutei`（daemon）とサブコマンド `plan`・`reconcile`・`status`・`wake`・`audit verify`・`approve`・`reject`・`approvals`・`freeze`・`unfreeze`・`start`・`cancel`・`accept-version`・`alloc release`。組み込み用の Option は `WithModule`・`WithSink`・`WithCheck`・`WithExpander`・`WithSecretBackend`・`WithAllocator`。`cmd/sakutei` が組み込む provider は `fake` だけ |
 | `internal/yaml` | 行番号を残す YAML のサブセットのパーサ（ブロック形式と 1 行のフロー形式） |
 

@@ -1052,7 +1052,7 @@ provider の作者は、自分の provider と fake の相手（またはモッ�
 | Invoke の送信 | 送れなかったときだけ `ErrNotSent` | E-A2 |
 | Delete の拒否 | 拒否する条件で `RefuseError` を返し、何も消さない | E-F1・E-C2 |
 
-コアの性質のテスト（§4）は、fake provider（`sdk/fake`）で回す（E-P1・N-P1）。`sdk/fake` は観測の並び・失敗・ineffective Apply を注入できる。設計にある「遅さ」の注入は未実装（§8.1）。統合テスト（qemu-bmc・netopeer2・Proxmox の入れ子・postgres など）は、各 provider のモジュールの側で回す（E-P3・N-P4）。時計はコアの `Clock` で差し替えられる（E-R4）。
+コアの性質のテスト（§4）は、fake provider（`sdk/fake`）で回す（E-P1・N-P1）。`sdk/fake` は観測の並び・失敗・ineffective Apply と遅さを注入できる。遅さは呼び出しの種類（Observe・Apply・Delete・List・Invoke・Prepare）ごとの待ちで、context の取り消しで打ち切り、そのときは何も変えずに context のエラーを返す。待ち方は差し替えられ、時計を進めるだけにすれば時間切れ・settle のテストを待たずに回せる。遅さは Go の API だけで、モジュール `fake` の設定には書かない。統合テスト（qemu-bmc・netopeer2・Proxmox の入れ子・postgres など）は、各 provider のモジュールの側で回す（E-P3・N-P4）。時計はコアの `Clock` で差し替えられる（E-R4）。
 
 ---
 
@@ -1147,4 +1147,3 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | Procedure の `disruption` の overrun（見積もりを過ぎたら重く知らせる） | §3.7 | 見積もりは gate・status・Event `Disruption` に見せるだけ |
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
 | SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |
-| `sdk/fake` の遅さの注入 | §6.2 | 観測の並び・失敗・ineffective Apply だけ注入できる |

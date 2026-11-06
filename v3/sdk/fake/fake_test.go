@@ -16,10 +16,12 @@ package fake_test
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/sdk/fake"
@@ -135,5 +137,105 @@ func TestScopeRanges(t *testing.T) {
 	}
 	if !strings.Contains(msgs, "重なる") || !strings.Contains(msgs, "どの Range にも入らない") {
 		t.Fatalf("%s", msgs)
+	}
+}
+
+// 遅さの待ちは context の取り消しで打ち切り、何も変えずに ctx.Err() を返す。
+// 呼ばれた回数・記録は待つ前に数える。
+func TestDelayCanceled(t *testing.T) {
+	p := fake.New(core.Schema{Version: "fake/1", Kinds: map[string]core.KindSchema{"record": {Fields: map[string]core.FieldSpec{"value": {Type: core.String}}}}})
+	id := core.ID{Type: "dns/record", Name: "www"}
+	p.SetOp("record", "flush", core.OpSpec{}, core.Fields{"value": "flushed"})
+	for _, op := range []fake.Op{fake.OpObserve, fake.OpApply, fake.OpDelete, fake.OpList, fake.OpInvoke, fake.OpPrepare} {
+		p.SetDelay(op, time.Hour)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := p.Observe(ctx, []core.ID{id}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Observe: %v", err)
+	}
+	if err := p.Apply(ctx, core.WriteContext{}, id, core.Fields{"value": "x"}, core.Observation{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Apply: %v", err)
+	}
+	if err := p.Delete(ctx, core.WriteContext{}, id, core.Observation{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Delete: %v", err)
+	}
+	if _, err := p.List(ctx, core.Range{Provider: "dns"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("List: %v", err)
+	}
+	if err := p.Invoke(ctx, core.WriteContext{}, id, "flush", nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Invoke: %v", err)
+	}
+	if _, err := p.Prepare(ctx, core.WriteContext{}, []core.Change{{ID: id, Desired: core.Fields{"value": "x"}}}, core.TxnOptions{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Prepare: %v", err)
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Fatalf("待ちを打ち切らなかった（%v）", d)
+	}
+	if c := p.Calls(); c != (fake.Calls{Observe: 1, Apply: 1, Delete: 1, List: 1, Invoke: 1}) {
+		t.Fatalf("%+v", c)
+	}
+	if w := p.Writes(); len(w) != 2 || w[0].Op != "apply" || w[1].Op != "delete" {
+		t.Fatalf("%+v", w)
+	}
+	if len(p.Txns()) != 0 {
+		t.Fatalf("Prepare した: %+v", p.Txns())
+	}
+	// 何も変えていない。
+	for _, op := range []fake.Op{fake.OpObserve, fake.OpApply, fake.OpDelete, fake.OpList, fake.OpInvoke, fake.OpPrepare} {
+		p.SetDelay(op, 0)
+	}
+	got, err := p.Observe(context.Background(), []core.ID{id})
+	if err != nil || got[id].Availability != core.Absent {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// 遅さは計算機の時計で待ってから答える。
+func TestDelayWaits(t *testing.T) {
+	p := fake.New(core.Schema{Version: "fake/1", Kinds: map[string]core.KindSchema{"record": {Fields: map[string]core.FieldSpec{"value": {Type: core.String}}}}})
+	id := core.ID{Type: "dns/record", Name: "www"}
+	p.SetDelay(fake.OpApply, 20*time.Millisecond)
+	start := time.Now()
+	if err := p.Apply(context.Background(), core.WriteContext{}, id, core.Fields{"value": "x"}, core.Observation{}); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d < 20*time.Millisecond {
+		t.Fatalf("待たなかった（%v）", d)
+	}
+	got, err := p.Observe(context.Background(), []core.ID{id})
+	if err != nil || got[id].Fields["value"] != "x" {
+		t.Fatalf("%+v %v", got, err)
+	}
+}
+
+// SetSleep で待ち方を差し替えると、計算機の時計で待たずに長さだけ受け取る。
+// 差し替えた待ちのエラーはそのまま返り、何も変えない。
+func TestDelaySleep(t *testing.T) {
+	p := fake.New(core.Schema{Version: "fake/1", Kinds: map[string]core.KindSchema{"record": {Fields: map[string]core.FieldSpec{"value": {Type: core.String}}}}})
+	id := core.ID{Type: "dns/record", Name: "www"}
+	var slept []time.Duration
+	var fail error
+	p.SetSleep(func(_ context.Context, d time.Duration) error {
+		slept = append(slept, d)
+		return fail
+	})
+	p.SetDelay(fake.OpObserve, time.Minute)
+	p.SetDelay(fake.OpApply, time.Hour)
+	if err := p.Apply(context.Background(), core.WriteContext{}, id, core.Fields{"value": "x"}, core.Observation{}); err != nil {
+		t.Fatal(err)
+	}
+	fail = context.Canceled
+	if err := p.Apply(context.Background(), core.WriteContext{}, id, core.Fields{"value": "y"}, core.Observation{}); !errors.Is(err, context.Canceled) {
+		t.Fatal(err)
+	}
+	fail = nil
+	got, err := p.Observe(context.Background(), []core.ID{id})
+	if err != nil || got[id].Fields["value"] != "x" {
+		t.Fatalf("%+v %v", got, err)
+	}
+	if len(slept) != 3 || slept[0] != time.Hour || slept[1] != time.Hour || slept[2] != time.Minute {
+		t.Fatalf("待った: %v", slept)
 	}
 }

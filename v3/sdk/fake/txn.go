@@ -71,7 +71,10 @@ func (p *Provider) Txns() []*Txn {
 }
 
 // Prepare は変更を Apply し、戻すための写しを持つ Txn を返す。
-func (p *Provider) Prepare(_ context.Context, _ core.WriteContext, changes []core.Change, opt core.TxnOptions) (core.Txn, error) {
+func (p *Provider) Prepare(ctx context.Context, _ core.WriteContext, changes []core.Change, opt core.TxnOptions) (core.Txn, error) {
+	if err := p.enter(ctx, OpPrepare, func() {}); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	for _, ch := range changes {
 		if err := p.prepareErr[ch.ID]; err != nil {

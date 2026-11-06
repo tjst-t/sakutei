@@ -23,6 +23,10 @@
 // scope（"k=v,k2=v2"、キーの順）は現実のラベルがちょうどそれのもの（v2 の scope の
 // 書き直し、sakutei-migrate）。現実のラベルは SetLabels か state の "labels" で
 // 置く。宣言は labels で scope の Range に入る（宣言の labels がちょうど scope）。
+//
+// 遅さは SetDelay で呼び出しの種類（Op）ごとに注入する（時間切れ・settle のテスト、
+// 不変条件 12）。待ちは context の取り消しで打ち切り、そのときは何も変えずに
+// ctx.Err() を返す。待ち方は SetSleep で差し替えられる（差し替えた時計を進める）。
 package fake
 
 import (
@@ -34,6 +38,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
 )
@@ -59,6 +64,18 @@ type Write struct {
 	Op string // "apply" か "delete"
 	ID core.ID
 }
+
+// Op は遅さを注入する呼び出しの種類。
+type Op string
+
+const (
+	OpObserve Op = "observe"
+	OpApply   Op = "apply"
+	OpDelete  Op = "delete"
+	OpList    Op = "list"
+	OpInvoke  Op = "invoke"
+	OpPrepare Op = "prepare"
+)
 
 // Provider は偽の provider。
 type Provider struct {
@@ -86,6 +103,8 @@ type Provider struct {
 	onPrepare    func(changes []core.Change)
 	txns         []*Txn
 	secrets      []string // Apply が取り出した secret の値（テストが漏れを確認する）
+	delays       map[Op]time.Duration
+	sleep        func(ctx context.Context, d time.Duration) error
 }
 
 var (
@@ -100,7 +119,53 @@ func New(schema core.Schema) *Provider {
 	return &Provider{schema: schema, state: map[core.ID]core.Observation{}, omit: map[core.ID]bool{},
 		listHide: map[core.ID]bool{}, applyErr: map[core.ID]error{}, deleteRefuse: map[core.ID]string{},
 		ineffective: map[core.ID]bool{}, behind: map[core.ID]core.ID{},
-		ops: map[string]map[string]core.OpSpec{}, opSet: map[string]map[string]core.Fields{}, prepareErr: map[core.ID]error{}}
+		ops: map[string]map[string]core.OpSpec{}, opSet: map[string]map[string]core.Fields{}, prepareErr: map[core.ID]error{},
+		delays: map[Op]time.Duration{}}
+}
+
+// SetDelay は op の呼び出しを毎回 d だけ遅らせる（0 で戻す）。呼ばれた回数・記録は
+// 待つ前に数え、待ち終えてから答える。待ちの途中で context が取り消されたら、
+// 何も変えずに ctx.Err() を返す（送れたか分からない Invoke・届かなかった Apply）。
+func (p *Provider) SetDelay(op Op, d time.Duration) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if d <= 0 {
+		delete(p.delays, op)
+		return
+	}
+	p.delays[op] = d
+}
+
+// SetSleep は遅さの待ち方を f にする（nil で計算機の時計に戻す）。f は d だけ待つか
+// 差し替えた時計を d 進め、context が取り消されたらそのエラーを返す。f はロックの
+// 外で呼ばれる。
+func (p *Provider) SetSleep(f func(ctx context.Context, d time.Duration) error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.sleep = f
+}
+
+// enter はロックを取って record（呼ばれた回数・記録）を呼び、op の遅さを待つ。
+// 待ちを打ち切られたらそのエラーを返す。戻ったときロックは取っていない。
+func (p *Provider) enter(ctx context.Context, op Op, record func()) error {
+	p.mu.Lock()
+	record()
+	d, sleep := p.delays[op], p.sleep
+	p.mu.Unlock()
+	if d <= 0 {
+		return nil
+	}
+	if sleep != nil {
+		return sleep(ctx, d)
+	}
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // SetOp は type kind に一回きりの操作 op を置く（E-A2）。set は送ったときに対象に
@@ -143,13 +208,17 @@ func (p *Provider) Ops(kind string) map[string]core.OpSpec {
 }
 
 // Invoke は呼ばれたことを記録し、OnInvoke のエラーが無ければ操作の field を対象に置く。
-func (p *Provider) Invoke(_ context.Context, _ core.WriteContext, id core.ID, op string, args core.Fields) error {
-	p.mu.Lock()
-	p.calls.Invoke++
-	p.invokes = append(p.invokes, Invocation{ID: id, Op: op, Args: args})
-	hook := p.onInvoke
-	_, known := p.ops[id.Kind()][op]
-	p.mu.Unlock()
+func (p *Provider) Invoke(ctx context.Context, _ core.WriteContext, id core.ID, op string, args core.Fields) error {
+	var hook func(core.ID, string, core.Fields) error
+	var known bool
+	if err := p.enter(ctx, OpInvoke, func() {
+		p.calls.Invoke++
+		p.invokes = append(p.invokes, Invocation{ID: id, Op: op, Args: args})
+		hook = p.onInvoke
+		_, known = p.ops[id.Kind()][op]
+	}); err != nil {
+		return err
+	}
 	if !known {
 		return fmt.Errorf("type %q に操作 %q が無い: %w", id.Kind(), op, core.ErrNotSent)
 	}
@@ -293,10 +362,12 @@ func (p *Provider) SetVersion(v string) {
 }
 
 // Observe は置いた答えを返す。
-func (p *Provider) Observe(_ context.Context, ids []core.ID) (map[core.ID]core.Observation, error) {
+func (p *Provider) Observe(ctx context.Context, ids []core.ID) (map[core.ID]core.Observation, error) {
+	if err := p.enter(ctx, OpObserve, func() { p.calls.Observe++ }); err != nil {
+		return nil, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls.Observe++
 	if p.observeErr != nil {
 		return nil, p.observeErr
 	}
@@ -323,10 +394,14 @@ func (p *Provider) Observe(_ context.Context, ids []core.ID) (map[core.ID]core.O
 
 // Apply は宣言した field を置く。
 func (p *Provider) Apply(ctx context.Context, w core.WriteContext, id core.ID, desired core.Fields, _ core.Observation) error {
+	if err := p.enter(ctx, OpApply, func() {
+		p.calls.Apply++
+		p.writes = append(p.writes, Write{Op: "apply", ID: id})
+	}); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls.Apply++
-	p.writes = append(p.writes, Write{Op: "apply", ID: id})
 	if err := p.applyErr[id]; err != nil {
 		return err
 	}
@@ -369,11 +444,15 @@ func (p *Provider) Secrets() []string {
 }
 
 // Delete は Absent にする。
-func (p *Provider) Delete(_ context.Context, _ core.WriteContext, id core.ID, _ core.Observation) error {
+func (p *Provider) Delete(ctx context.Context, _ core.WriteContext, id core.ID, _ core.Observation) error {
+	if err := p.enter(ctx, OpDelete, func() {
+		p.calls.Delete++
+		p.writes = append(p.writes, Write{Op: "delete", ID: id})
+	}); err != nil {
+		return err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls.Delete++
-	p.writes = append(p.writes, Write{Op: "delete", ID: id})
 	if reason, ok := p.deleteRefuse[id]; ok {
 		return &core.RefuseError{Reason: reason}
 	}
@@ -413,10 +492,12 @@ func inRange(r core.Range, name string, labels map[string]string) bool {
 }
 
 // List は Range の中の Present の ID を返す。
-func (p *Provider) List(_ context.Context, r core.Range) (core.Listing, error) {
+func (p *Provider) List(ctx context.Context, r core.Range) (core.Listing, error) {
+	if err := p.enter(ctx, OpList, func() { p.calls.List++ }); err != nil {
+		return core.Listing{}, err
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	p.calls.List++
 	if p.listErr != nil {
 		return core.Listing{}, p.listErr
 	}
