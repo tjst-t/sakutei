@@ -60,7 +60,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 1. Record のロックを取る。取れなければ何も進めない cycle になる。
 2. temporary Policy・承認・Procedure の進捗を読み、audit に残す。
 3. provider のバージョンを marks と比べ、`accept-version` の要求を効かせる（下の「provider のバージョン」）。
-4. `plan.Decide` と同じ判定で、wave ごとに Apply する。
+4. `plan.Decide` と同じ判定で変更に原因を付け、wave ごとに Apply する（下の「変更の原因と intent の revision」）。
 5. settle を待ってから再観測する。上流が反映されたら、下流を同じ cycle で re-observe して Apply する。
 6. 受け入れていない provider に差分が出たかを見る。出なければ受け入れる。
 7. Procedure を進める。
@@ -74,7 +74,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `LOCK` | flock |
 | `format` | Record の形式 |
 | `policy_set.json` | この Record を進める Policy の組（`--policy-set`。なしも 1 つの組と数える）。最初の cycle が書く |
-| `marks.json` | marks：Range ごとの件数・budget の window・ineffective Apply の回数・外部入力の件数（`input_counts`）・allow の使用数（`lanes`）・provider のバージョン（`provider_versions`） |
+| `marks.json` | marks：Range ごとの件数・budget の window・ineffective Apply の回数・外部入力の件数（`input_counts`）・allow の使用数（`lanes`）・provider のバージョン（`provider_versions`）・intent・外部入力・Expand の出力のハッシュ（`hashes`）・残った変更の原因（`causes`） |
 | `audit/` | audit（各行が前の行のハッシュを持つハッシュチェーン） |
 | `events/` | `state.json`（今 firing の一覧）・`outbox/`・`cursors/`（sink ごとの位置。audit の位置は `cursors/audit/`） |
 | `health.json` | health |
@@ -90,11 +90,11 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 `cmd/sakutei` は fake provider だけを組み込んだ CLI。実の provider を全部組み込んだ CLI は `providers/cmd/sakutei`。
 
 ```console
-$ cd v3 && go run ./cmd/sakutei           --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]
+$ cd v3 && go run ./cmd/sakutei           --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--expect-revision <revision>] [--json]
 $ cd v3 && go run ./cmd/sakutei wake      --record <dir>
-$ cd v3 && go run ./cmd/sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--json]
-$ cd v3 && go run ./cmd/sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--json]
-$ cd v3 && go run ./cmd/sakutei status    --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]
+$ cd v3 && go run ./cmd/sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--expect-revision <revision>] [--json]
+$ cd v3 && go run ./cmd/sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--expect-revision <revision>] [--json]
+$ cd v3 && go run ./cmd/sakutei status    --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--expect-revision <revision>] [--json]
 $ cd v3 && go run ./cmd/sakutei audit verify --record <dir>
 $ cd v3 && go run ./cmd/sakutei approve   <request-id> --record <dir> --as <名前> [--comment …]
 $ cd v3 && go run ./cmd/sakutei reject    <request-id> --record <dir> --as <名前> --comment …
@@ -120,7 +120,7 @@ $ cd v3 && go run ./cmd/sakutei alloc release <pool> <value> --intent <dir> --re
 |---|---|
 | 0 | 計算できた |
 | 1 | 実行時エラー |
-| 2 | 読み込み時にエラーにした（reject） |
+| 2 | 読み込み時にエラーにした（reject。`--expect-revision` が今の revision と違うときも） |
 
 `reconcile` の終了コード（E-J14）：
 
@@ -128,7 +128,7 @@ $ cd v3 && go run ./cmd/sakutei alloc release <pool> <value> --intent <dir> --re
 |---|---|
 | 0 | 収束した |
 | 1 | 実行時エラー（Apply の失敗・Record に書けない） |
-| 2 | 読み込み時にエラーにした（reject） |
+| 2 | 読み込み時にエラーにした（reject。`--expect-revision` が今の revision と違うときも） |
 | 3 | drift か Unknown が残る（report・待ち・初めての cycle で消さない unmanaged を含む） |
 | 4 | halt した（budget・List の急減・ineffective Apply の上限・`on_unknown: block` の条件が不明・受け入れていない provider のバージョンで差分が出た） |
 
@@ -697,6 +697,23 @@ $ sakutei --intent intent --config config.yaml --record /var/lib/sakutei/advance
 - Record は組ごとに分ける。最初の cycle が Record の `policy_set.json` に組の名前を書き、別の組の daemon・`reconcile` はその Record では何もせずに終える（終了コード 1。daemon の 2 つ目以降の cycle は、その cycle をエラーにする）。同じ組の daemon どうしは、今までどおりロックを取った 1 つだけが進める。`plan` は書かないので、どの Record も読める。組を変えるときは、その Record を使う daemon を止めて `policy_set.json` を消す。
 - 一時的な Policy（`freeze`）と承認は、効かせたい組の Record に書く（`--record` でその組の Record を指す）。
 - 組どうしで進める範囲が重ならないように書くのは人で、コアは確かめない。観測だけの組には、上の `all-report` のように全部を report にする Policy を入れる。
+
+## 変更の原因と intent の revision（E-J13・E-J9）
+
+読み込み（`load.Load`）は、Expand の入力と出力のハッシュを出す（`Loaded.Hashes`）。
+
+| ハッシュ | 中身 |
+|---|---|
+| `intent` | intent のファイルの内容（パスと読んだ値） |
+| `inputs` | 外部入力（届いたか・中身） |
+| `output` | Expand の出力（採番の値と secret の世代を差し込み、検証したあとの宣言・Range・Policy（`--policy-set` で選んだ組）・Procedure・cycle の設定と、Unknown にした宣言・宣言が欠けているかもしれない provider）。書いた場所（`Origin`）は入れない。これが intent の revision |
+
+- `plan`・`reconcile`・`status` は結果に revision を出す（JSON の `revision`、文の「intent の revision」）。
+- `--expect-revision <revision>`（`plan`・`reconcile`・`status`・daemon）は、今の revision と違えば読み込みで reject する（終了コード 2。その cycle は何もしない）。daemon は最初の cycle なら始めず、その後の cycle は health に残して回り続ける。
+- 変更（create・update・delete・prune と、観測だけの type の drift）に原因（JSON の `cause`、文の「原因」）を付ける。前の cycle の marks の `hashes` と比べて、`output` が同じなら `drift`、`output` が変わって `intent` も変わったなら `intent`、`intent` が同じなら `input`（secret の世代・Expand のプログラムが変わったときも）。marks に `hashes` が無ければ `intent`。
+- 原因は cycle の単位で決める。Apply しなかった・効かなかった変更は marks の `causes` に原因と宣言のハッシュを置き、宣言が同じあいだは次の cycle も同じ原因を付ける（承認待ち・freeze のあとに Apply しても、出たときの原因で残る）。
+- audit は、Apply・Delete・prune の行に `cause` を、cycle が書く行に全部 `intent_revision` を残す。
+- ハッシュを知らない入力（`cycle.Input.Hashes` が空。テストで直接組んだ入力）では原因を付けず、marks の `hashes` も書き換えない。
 
 ## テスト
 

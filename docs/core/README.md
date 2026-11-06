@@ -26,7 +26,7 @@
   - Expand（intent から Resource を作る純粋な変換）
   - Record と Events（cycle をまたぐ記録と、外への通知）
 - **コアの外に出すもの。** provider 全部、Expand の実装（network policy の変換・compatibility table など）、通知の sink（Alertmanager・syslog・OTLP・metrics）、import と同期のツール、承認の HTTP ツール。コアはこれらの interface だけを持つ。provider 固有の起動フラグは持たない。
-- **設定の置き場所は 2 つ。** intent（何を・Range・方針）と、接続設定（config ファイル）1 つ（接続先・credential・listen）。起動フラグは 6 つ（§5.5）。
+- **設定の置き場所は 2 つ。** intent（何を・Range・方針）と、接続設定（config ファイル）1 つ（接続先・credential・listen）。起動フラグは 7 つ（§5.5）。
 - **やめるもの。** シャードと claim、fencing、git のミラー、DR モード、影響範囲だけの早い収束、BulkObserve の専用 interface、原因タグ A〜E、運用プロファイルの型、採番の外部権威と予約、runtime の役と締め緩めの規則、Procedure の定期起動。どれも「戻す目安」と「戻すときの最小の interface」を §1.4 に残す。
 - **規則。** §3 に載せる項目には、必ずそれを要求するユースケースの ID を付ける。ID を付けられない項目は入れない。機能がまた増えすぎるのを止めるための規則で、今後の改訂でも守る。
 
@@ -99,7 +99,7 @@ v2 は 303 件のユースケースのほとんどを満たした。ただし同
 | 1 読み込み | intent・接続設定・Record（一時的な Policy・marks・Procedure の進捗・承認・通知の状態）を読む。外部入力と secret の世代を読む | intent か設定が読めない・形が誤り → その cycle は何もしない（終了コード 2）。Record が読めない → 全体を report に寄せる。外部入力が届かない → Expand に「届かない」と伝える |
 | 2 Expand | Expand を順に呼び、Resource・Range・Policy・Procedure・採番の要求・診断を得る。出力を検証する（同じ ID・未知の field・循環・範囲の重なり・Schema に無い field）。採番の要求があれば空きを選んで intent のファイルに書き足し、Expand をもう 1 回だけ呼ぶ | 検証で reject したら何もしない（終了コード 2）。診断で Unknown にされた Resource は、観測も Apply もしない |
 | 3 観測 | provider ごとに `Observe(ids)` を、Range ごとに `List` を呼ぶ。provider のバージョンを Record の marks と比べる | 呼び出しが失敗した ID は Unknown。List が失敗した範囲は「不完全」 |
-| 4 比べる | 宣言に書いた field だけを比べ、操作（create・update・delete・prune・なし）を決める。原因（宣言・外部入力・ずれ）を marks のハッシュと比べて付ける（原因は未実装） | Unknown・Converging の Resource は操作なし |
+| 4 比べる | 宣言に書いた field だけを比べ、操作（create・update・delete・prune・なし）を決める。原因（宣言・外部入力・ずれ）を marks のハッシュと比べて付ける（§3.8） | Unknown・Converging の Resource は操作なし |
 | 5 方針の判定 | 操作ごとに該当する Policy を合わせ（最も厳しいものが勝つ）、mode・window・budget・承認・allow を判定する。Graph で順番（wave）を決める。Procedure の起動条件を判定する | budget を超えたら、超過分だけ保留するのでなく全体を halt する。承認待ちは Event に出して止める |
 | 6 Apply | wave ごとに Apply・Delete を並べて呼ぶ。Transaction を持つ provider には two-phase Apply をする。Procedure を 1 step ずつ進める | 失敗はその Resource だけ。下流は同じ cycle に進めない |
 | 7 確認 | settle を待って読み直し、効いたかを見る。効かなければ回数を数える。上流が効いたら、観測できなかった下流を同じ cycle に再観測して Apply する（上限つき） | ineffective Apply の回数が上限に達したら halt する |
@@ -644,7 +644,8 @@ type Allocator interface {
 | `Now`（任意・丸めた時刻） | 期限つきの宣言（期限つきの許可）を Expand が落とす。`Input` に日か時に丸めた時刻を足し、要る Expand だけが受け取る。**未実装**（§8.1）。期限つきの宣言を書く Expand と一緒に足す | N-B8・N-R1 |
 | 入力の差し替え | 本番の intent に、fake の外部入力・fake の secret・fake provider を差し込む（ツイン） | E-P4・N-P2・N-K8 |
 | 純粋さ | 同じ入力に同じ出力。golden のテストで確かめられる | N-P5 |
-| 出力のハッシュ | `--expect-revision` と原因の判定に使う。**未実装**（§8.1） | E-J9・E-L5・N-J9・E-J13 |
+| 出力のハッシュ | Expand の出力（採番の値と secret の世代を差し込み、検証したあとの宣言・Range・Policy（`--policy-set` で選んだ組）・Procedure・cycle の設定と、Unknown にした宣言）のハッシュが intent の revision。書いた場所（ファイルと行）は入れないので、コメントや並べ替えでは変わらない。`plan` が出し、`--expect-revision` で今の revision と違う cycle を止め（§5.5）、audit の `intent_revision` に残す（§5.1） | E-J9・E-L5・N-J9・E-K7 |
+| 入力のハッシュと原因 | 入力のハッシュは intent のファイルの内容と外部入力の 2 つ。前の cycle の 3 つのハッシュ（marks の `hashes`）と比べて、変更（Apply・Delete・prune と、観測だけの type のずれ）に原因を付ける：出力が変わらなければ「ずれ」（`drift`）、出力が変わって intent のファイルも変わったなら「宣言」（`intent`）、intent のファイルが同じなら「外部入力」（`input`。secret の世代・Expand のプログラムが変わったときもこれ）。前の cycle のハッシュが無い（最初の cycle・Record を失った）なら宣言。原因は cycle の単位で決める（同じ cycle に宣言を変えて別の Resource がずれれば、それも宣言になる。Resource ごとに分けるのは §1.4）。Apply しなかった・効かなかった変更は、原因と宣言のハッシュを marks の `causes` に置き、宣言が同じあいだは次の cycle も同じ原因を付ける。原因は `plan`・`reconcile` の結果（`/status`・`/plan` も）と audit の `cause` に出す | E-J13 |
 
 ### 3.9 Record と Events（cycle をまたぐ記録と、外への通知）
 
@@ -655,7 +656,7 @@ type Allocator interface {
 | Procedure の進捗 | step・送信中の記録・始まりの時刻 | E-K5・N-K5・E-A2・E-F2 |
 | 承認 | 誰が・いつ・何を。承認・拒否・期限切れ・取り消しも残す | E-L2・E-L6・N-L3・E-M4 |
 | 一時的な Policy | freeze・その場の report。理由と期限 | E-J4・N-Q1・N-Q2 |
-| 前の cycle の marks | Range ごとの List の件数・外部入力の件数・Resource ごとの ineffective Apply の回数・budget の window の使用量・allow の使用量と cooling-off の始まり・provider のバージョン。設計ではさらに Expand の入力・出力のハッシュを置く（未実装、§8.1） | E-J12・E-K2・E-K3・E-J13・E-J6・E-J1・E-J2 |
+| 前の cycle の marks | Range ごとの List の件数・外部入力の件数・Resource ごとの ineffective Apply の回数・budget の window の使用量・allow の使用量と cooling-off の始まり・provider のバージョン・Expand の入力と出力のハッシュ・残った変更の原因 | E-J12・E-K2・E-K3・E-J13・E-J6・E-J1・E-J2 |
 | 通知の状態 | firing の Event の一覧（count・since） | E-H1・E-O3 |
 | outbox | sink ごとの送信位置。送れなくても収束を止めない | E-H2・N-H2 |
 | audit のハッシュチェーン | Apply・Delete・prune・承認・freeze・Procedure の step・採番・provider のバージョンの受け入れを、前の行のハッシュでチェーンにする。値は書かない | E-L1・N-L1・N-L7・E-K7 |
@@ -813,21 +814,23 @@ record/
   "budget_windows": {"default": {"start": "2026-11-05T00:00:00+09:00", "destructive": 4}},
   "lanes": {"decommission-rack-3": {"fingerprint": "sha256:…", "used": 12, "seen": "2026-11-04T10:00:00+09:00"}},
   "provider_versions": {"dns": {"version": "dnszone/1"},
-                        "pve": {"version": "proxmox/1", "pending": "proxmox/2", "since": "2026-11-05T22:40:00+09:00"}}
+                        "pve": {"version": "proxmox/1", "pending": "proxmox/2", "since": "2026-11-05T22:40:00+09:00"}},
+  "hashes": {"intent": "sha256:…", "inputs": "sha256:…", "output": "sha256:…"},
+  "causes": {"pve/vm/app02": {"cause": "intent", "desired": "sha256:…"}}
 }
 ```
 
-`provider_versions` は provider ごとの、受け入れたバージョン（`version`）と、受け入れを待つバージョン（`pending`）とそれを初めて見た時刻（`since`）。`pending` は今のバージョンを受け入れていないときだけ置く。設計では、さらに intent・外部入力・Expand の出力のハッシュ（`hashes`）を置く（未実装、§8.1）。
+`provider_versions` は provider ごとの、受け入れたバージョン（`version`）と、受け入れを待つバージョン（`pending`）とそれを初めて見た時刻（`since`）。`pending` は今のバージョンを受け入れていないときだけ置く。`hashes` はその cycle の intent のファイル・外部入力・Expand の出力のハッシュ（`output` が intent の revision）、`causes` はその cycle の終わりに残った変更の原因と宣言のハッシュ（§3.8）。どちらも無ければ前の cycle と比べられないので、変更の原因は宣言にする。
 
 audit の 1 行：
 
 ```json
 {"seq": 88121, "prev": "sha256:…", "at": "…", "kind": "resource.apply", "resource": "pve/vm/app01",
  "fields": ["memory"], "result": "ok", "policies": ["platform"], "approved_by": ["alice", "bob"],
- "reason": "CHG-1234"}
+ "reason": "CHG-1234", "cause": "intent", "intent_revision": "sha256:…"}
 ```
 
-ほかに、種類に応じて `error`・`by`・`request`・`procedure`・`run_id`・`step`・`op`・`pool`・`value`・`provider`・`version` が入る。provider のバージョンの受け入れは `version.accept`（人が受け入れたら `by` が入り、差分が出ずに受け入れたら入らない）。設計では原因（`cause`）と `intent_revision` も残す（未実装、§8.1）。
+ほかに、種類に応じて `error`・`by`・`request`・`procedure`・`run_id`・`step`・`op`・`pool`・`value`・`provider`・`version` が入る。provider のバージョンの受け入れは `version.accept`（人が受け入れたら `by` が入り、差分が出ずに受け入れたら入らない）。Apply・Delete・prune の行には変更の原因（`cause`：`intent`・`input`・`drift`）を、cycle が書く行には全部その cycle の intent の revision（`intent_revision`）を残す。
 
 ### 5.2 Events
 
@@ -904,6 +907,7 @@ $ sakutei audit verify
 | `--config <file>` | 接続設定（config ファイル） |
 | `--record <dir>` | Record のディレクトリ |
 | `--policy-set <name>` | 使う Policy の組（宣言に無ければ reject）。省けば `policies:` の全部。daemon・`reconcile`・`plan`・`status` が取る |
+| `--expect-revision <revision>` | `plan` が出した intent の revision。今の revision と違えば、その cycle は何もしない（読み込み時のエラーと同じ扱いで終了コード 2。daemon は最初の cycle なら始めず、その後の cycle は health に残して回り続ける）。`plan`・`reconcile`・`status`・daemon が取る |
 | `--once` | 1 cycle だけ回して終わる（`reconcile` のフラグで、既定 true） |
 | `--json` | 出力を JSON に |
 
@@ -915,7 +919,7 @@ one-shot 実行の終了コード（E-J14）：
 |---|---|
 | 0 | 収束した |
 | 1 | 実行の誤り |
-| 2 | 読み込み時にエラーにした（reject） |
+| 2 | 読み込み時にエラーにした（reject。`--expect-revision` が今の intent の revision と違うときも） |
 | 3 | ずれか Unknown が残る（report・承認待ちを含む） |
 | 4 | halt した（budget・ineffective Apply の上限・急減・受け入れていない provider のバージョンで差分が出た） |
 
@@ -1069,7 +1073,7 @@ provider の作者は、自分の provider と fake の相手（またはモッ�
 | `providers:`・`external_owners:`・deletion_policy・IntentRanges・ConfigExcluder | まとめる | Range |
 | task-store・workflow-store・alloc-store・apply-check-state・freeze-state・daemon-status・cause-state・audit-log | まとめる | Record |
 | fencing-store・claim・gitdist・S2-free・DR モード・observe tier・BulkObserver | 捨てる | §1.3・§1.4 |
-| 原因タグ A〜E・last-seen | 縮める | 3 分類（未実装、§8.1）とバージョンでの停止 |
+| 原因タグ A〜E・last-seen | 縮める | 3 分類とバージョンでの停止 |
 | allocator（authority・Lookup キャッシュ・cooldown・write_back の 3 方式） | 縮める | intent のファイル＋`Allocator.Pick` |
 | network_policy（pkg/netpolicy） | 外へ | Expand モジュール `netpolicy` |
 | compatibility | 外へ | Expand モジュール `compat` |
@@ -1109,7 +1113,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
-| 原因の 3 分類（宣言・外部入力・ずれ）・Expand の入力と出力のハッシュ・`--expect-revision`・audit の `cause`・`intent_revision` | §2.1 Phase 4・§3.8・§5.1 | 原因を付けない |
 | Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
 | Procedure の `trigger: {policy: …}`・`trigger: before_delete`・step `exec`・`on_failure` の rollback・`disruption` と Event `Disruption` | §3.7・§5.2 | `trigger` は `on_drift`・`manual`、`on_failure` は `halt` だけ。ほかは reject する |
 | Expand の `Now` | §3.8 | `Input` に時刻を渡さない |

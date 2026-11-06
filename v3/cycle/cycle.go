@@ -79,6 +79,9 @@ type Input struct {
 	Allocs    map[string]alloc.Write
 	// InputCounts は届いた外部入力の件数（marks に書く、E-K3）。
 	InputCounts map[string]int
+	// Hashes は Expand の入力と出力のハッシュ（変更の原因を決める・audit の intent_revision、
+	// E-J13・E-J9）。Output が空なら原因を付けない。
+	Hashes record.Hashes
 }
 
 // readersOf は provider の観測のインターフェース。Unknown の宣言は provider に
@@ -146,7 +149,7 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	now := clock.Now()
 	readers := readersOf(in)
 	pin := plan.Input{Resources: in.Resources, Ranges: in.Ranges, Policies: in.Policies, Readers: readers, Now: now, Checks: in.Checks,
-		Incomplete: in.Incomplete}
+		Incomplete: in.Incomplete, Hashes: in.Hashes}
 
 	// Step 0：ロック。取れなければ進めない cycle にする。観測して比べるだけで、
 	// 何も書かない（E-M5・N-M7・N-S3）。
@@ -184,6 +187,8 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	} else if audit, err = in.Record.Audit(); err != nil {
 		errs = append(errs, "監査を開けない: "+err.Error())
 		pin.ReportOnly = "監査に書けない"
+	} else {
+		audit.SetRevision(in.Hashes.Output) // この cycle の audit の行に intent の revision を付ける（E-K7）
 	}
 	pin.Marks = marks
 	if merr != nil || audit == nil {
@@ -250,7 +255,7 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 
 	// Step 3〜5。
 	r := plan.Decide(ctx, pin)
-	r.Verb = "reconcile"
+	r.Verb, r.Revision = "reconcile", in.Hashes.Output
 	r.Temporary = st.temporary
 
 	// Step 6・7：wave ごとに Apply して再観測する。上流が効いたら、待っていた・
@@ -453,7 +458,7 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	next := record.Marks{Cycle: marks.Cycle + 1, At: now, RangeCounts: nextCounts(r, marks, gone), BudgetWindows: windows,
 		Ineffective: ineffective, InputCounts: inputCounts(marks, in.InputCounts),
 		Lanes:            lanesWith(r, func(i int) bool { return fired[r.Changes[i].ID] }),
-		ProviderVersions: vers.marks(marks, now)}
+		ProviderVersions: vers.marks(marks, now), Hashes: nextHashes(in.Hashes, marks), Causes: plan.NextCauses(r, marks)}
 	if err := in.Record.WriteMarks(next); err != nil {
 		errs = append(errs, "Record に書けない: "+err.Error())
 	}
@@ -503,8 +508,8 @@ func Plan(ctx context.Context, in Input, dir string, marks record.Marks, reportO
 	marks.Ineffective = forgetIneffective(marks.Ineffective, vers.done)
 	r := plan.Decide(ctx, plan.Input{Resources: in.Resources, Ranges: in.Ranges, Policies: st.policies, Readers: readers,
 		Marks: marks, Now: now, ReportOnly: reportOnly, Checks: in.Checks, Approvals: st.approvals, Handover: handover, Held: held,
-		Incomplete: in.Incomplete, VersionHold: vers.reasons()})
-	r.Temporary = st.temporary
+		Incomplete: in.Incomplete, VersionHold: vers.reasons(), Hashes: in.Hashes})
+	r.Temporary, r.Revision = st.temporary, in.Hashes.Output
 	vers.settle(&r, nil, now, &st.errs)
 	pout := procedure.Run(ctx, procedure.Input{Procedures: in.Procedures, Resources: in.Resources, Readers: readers,
 		Policies: st.policies, Runs: st.runs, Approvals: st.approvals, Changes: r.Changes, Now: now, Checks: in.Checks, Daemon: in.Daemon,
@@ -795,7 +800,8 @@ func fire(ctx context.Context, c *plan.Change, p core.Provider, res *core.Resour
 
 // entry は監査の 1 行。値は書かず、field の名前だけ（E-L1・N-L1）。
 func entry(c *plan.Change, now time.Time) record.Entry {
-	e := record.Entry{At: now, Resource: c.Resource, Result: string(c.Outcome), Error: c.Error, Policies: c.Policies, Reason: c.Reason}
+	e := record.Entry{At: now, Resource: c.Resource, Result: string(c.Outcome), Error: c.Error, Policies: c.Policies, Reason: c.Reason,
+		Cause: string(c.Cause)}
 	switch c.Op {
 	case plan.Create, plan.Update:
 		e.Kind = "resource.apply"
@@ -891,5 +897,13 @@ func FromLoaded(loaded *load.Loaded, rec *record.Record, clock core.Clock) Input
 	return Input{Resources: loaded.Resources, Ranges: loaded.Ranges, Policies: loaded.Policies, PolicySet: loaded.PolicySet,
 		Providers: loaded.Providers, Record: rec, Clock: clock, Sinks: loaded.Sinks, AuditSinks: loaded.AuditSinks, StuckAfter: loaded.Cycle.StuckAfter,
 		Checks: loaded.Checks, Procedures: loaded.Procedures, Unknown: loaded.Unknown, Incomplete: loaded.Incomplete,
-		Secrets: secrets, IntentDir: loaded.IntentDir, Allocs: loaded.Allocs, InputCounts: loaded.InputCounts}
+		Secrets: secrets, IntentDir: loaded.IntentDir, Allocs: loaded.Allocs, InputCounts: loaded.InputCounts, Hashes: loaded.Hashes}
+}
+
+// nextHashes は次の cycle と比べるハッシュの marks。ハッシュを知らない cycle は前の値を保つ。
+func nextHashes(now record.Hashes, marks record.Marks) *record.Hashes {
+	if now.Output == "" {
+		return marks.Hashes
+	}
+	return &now
 }

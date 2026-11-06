@@ -53,10 +53,10 @@ const (
 )
 
 const usage = `使い方:
-  sakutei           --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]   # daemon
-  sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--json]
-  sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--json]
-  sakutei status    --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]
+  sakutei           --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--expect-revision <revision>] [--json]   # daemon
+  sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--expect-revision <revision>] [--json]
+  sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--expect-revision <revision>] [--json]
+  sakutei status    --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--expect-revision <revision>] [--json]
   sakutei wake      --record <dir>
   sakutei audit verify --record <dir>
   sakutei approve   <request-id> --record <dir> --as <名前> [--comment …]
@@ -204,6 +204,7 @@ type common struct {
 	fs                                     *flag.FlagSet
 	intentDir, configFile, recd, policySet *string
 	asJSON                                 *bool
+	expectRevision                         *string
 }
 
 func newFlags(name string, stderr io.Writer) common {
@@ -216,6 +217,8 @@ func newFlags(name string, stderr io.Writer) common {
 		recd:       fs.String("record", "", "Record のディレクトリ"),
 		policySet:  fs.String("policy-set", "", "使う Policy の組（intent の policy_sets:。省くと policies: の全部）"),
 		asJSON:     fs.Bool("json", false, "JSON で出力する"),
+		expectRevision: fs.String("expect-revision", "",
+			"intent の revision（plan が出す）。今の revision と違えば、その cycle は何もしない（reject、終了コード 2）"),
 	}
 }
 
@@ -240,7 +243,8 @@ func (c common) parse(name string, args []string, stderr io.Writer, needRecord b
 
 func (c common) loadOptions(o *options) load.Options {
 	return load.Options{IntentDir: *c.intentDir, ConfigFile: *c.configFile, Modules: o.modules, Sinks: o.sinks, Checks: o.checks,
-		Expanders: o.expanders, Secrets: o.secrets, Allocator: o.allocator, RecordDir: *c.recd, PolicySet: *c.policySet}
+		Expanders: o.expanders, Secrets: o.secrets, Allocator: o.allocator, RecordDir: *c.recd, PolicySet: *c.policySet,
+		ExpectRevision: *c.expectRevision}
 }
 
 func loadIntent(ctx context.Context, name string, c common, stderr io.Writer, o *options) (*load.Loaded, int, error) {

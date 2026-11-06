@@ -313,7 +313,11 @@ func TestOnceSequenceEqualsDaemon(t *testing.T) {
 	}
 	for _, want := range []string{`"kind":"version.accept","result":"ok","by":"alice","provider":"dns","version":"fake/1"`,
 		`"kind":"version.accept","result":"ok","by":"alice","provider":"dns","version":"fake/2"`,
-		`"kind":"version.accept","result":"ok","reason":"差分が出なかった","provider":"dns","version":"fake/3"`} {
+		`"kind":"version.accept","result":"ok","reason":"差分が出なかった","provider":"dns","version":"fake/3"`,
+		// 変更の原因（E-J13）：最初の cycle に出て受け入れを待った変更は、次の cycle も宣言の
+		// まま。手で変えられた cycle はずれ。
+		`"at":"2026-11-05T22:01:00Z","kind":"resource.apply","resource":"dns/record/www","fields":["value"],"result":"ok","cause":"intent","intent_revision":"sha256:`,
+		`"at":"2026-11-05T22:02:00Z","kind":"resource.apply","resource":"dns/record/www","fields":["value"],"result":"ok","cause":"drift","intent_revision":"sha256:`} {
 		if !strings.Contains(audit, want) {
 			t.Errorf("audit に %s が無い:\n%s", want, audit)
 		}

@@ -65,6 +65,9 @@ type Input struct {
 	// VersionHold はバージョンをまだ受け入れていない provider → 理由。その provider の
 	// 変更を report にする（E-J12・N-S1・N-P3・不変条件 23）。
 	VersionHold map[string]string
+	// Hashes はこの cycle の Expand の入力と出力のハッシュ。前の cycle の marks と比べて
+	// 変更に原因を付ける（E-J13）。Output が空なら原因を付けない。
+	Hashes record.Hashes
 }
 
 // Strip は Procedure が受け持つ field を宣言から外す（収束が比べて Apply するのは残りだけ、
@@ -188,6 +191,8 @@ func Decide(ctx context.Context, in Input) Result {
 			out.Changes = append(out.Changes, c)
 		}
 	}
+
+	attribute(out.Changes, in.Hashes, in.Marks)
 
 	// step 5：この cycle に Apply するか。
 	env := &condEnv{obs: obs, g: g, checks: runChecks(ctx, subjects, in.Checks, obs)}

@@ -96,6 +96,8 @@ type Change struct {
 	Note     string        `json:"note,omitempty"`
 	Reason   string        `json:"reason,omitempty"` // N-J7・N-L8
 	Origin   string        `json:"origin,omitempty"`
+	// Cause は変更の原因（宣言・外部入力・ずれ、E-J13）。
+	Cause Cause `json:"cause,omitempty"`
 
 	Range       string   `json:"range,omitempty"`       // 宣言に無いものを見つけた Range（core.Range.Key）
 	Destructive bool     `json:"destructive,omitempty"` // 壊す変更（削除・作り直し、E-C1・不変条件 9）
@@ -232,6 +234,9 @@ type Result struct {
 	// Versions はバージョンを受け入れていなかった provider の、この cycle の扱い
 	// （E-J12・N-S1・N-P3・不変条件 23）。
 	Versions []VersionStatus `json:"versions,omitempty"`
+	// Revision は intent の revision（Expand の出力のハッシュ。--expect-revision に渡す、
+	// E-J9・E-L5・N-J9）。
+	Revision string `json:"revision,omitempty"`
 }
 
 // provider のバージョンの扱い（VersionStatus.State）。
@@ -490,6 +495,9 @@ func (r Result) WriteText(w io.Writer) error {
 	if r.AdvancedElsewhere {
 		fmt.Fprintln(&b, "進めない cycle: ほかの処理が Record のロックを持つ（観測と比べるだけ）")
 	}
+	if r.Revision != "" {
+		fmt.Fprintf(&b, "intent の revision: %s\n", r.Revision)
+	}
 	for _, c := range r.Changes {
 		if c.Op == None {
 			continue
@@ -502,6 +510,9 @@ func (r Result) WriteText(w io.Writer) error {
 			head += "  [" + c.Origin + "]"
 		}
 		fmt.Fprintln(&b, head)
+		if l := causeLabel[c.Cause]; l != "" {
+			fmt.Fprintf(&b, "    原因: %s\n", l)
+		}
 		if c.Note != "" {
 			fmt.Fprintf(&b, "    %s: %s\n", opLabel[c.Op], c.Note)
 		}

@@ -68,6 +68,10 @@ type Options struct {
 	// PolicySet は使う Policy の組（--policy-set、§3.6）。空なら policies: の全部。
 	// intent の policy_sets: に無い名前は reject する（E-S5）。
 	PolicySet string
+	// ExpectRevision が空でなく、今の intent の revision（Expand の出力のハッシュ）と
+	// 違えば reject する（--expect-revision。plan で見たものと同じものだけを進める、
+	// E-J9・E-L5・N-J9）。
+	ExpectRevision string
 }
 
 // Loaded は読み込みと検証を通った結果。Resources の Fields は Schema の正規形。
@@ -102,7 +106,12 @@ type Loaded struct {
 	Allocs map[string]alloc.Write
 	// InputCounts は届いた外部入力の件数（Record の marks に書く、E-K3）。
 	InputCounts map[string]int
+	// Hashes は Expand の入力と出力のハッシュ。Output が intent の revision（E-J13・E-J9）。
+	Hashes record.Hashes
 }
+
+// Revision は intent の revision（Expand の出力のハッシュ、E-J9・E-L5）。
+func (l *Loaded) Revision() string { return l.Hashes.Output }
 
 // Load は設定と intent を読み、検証する。
 func Load(ctx context.Context, opt Options) (*Loaded, error) {
@@ -187,10 +196,16 @@ func Load(ctx context.Context, opt Options) (*Loaded, error) {
 	if len(out.Cycles) > 0 {
 		cyc = out.Cycles[0]
 	}
-	return &Loaded{Config: cfg, Providers: providers, Resources: res, Ranges: out.Ranges, Policies: policies,
+	l := &Loaded{Config: cfg, Providers: providers, Resources: res, Ranges: out.Ranges, Policies: policies,
 		PolicySet: opt.PolicySet, Procedures: out.Procedures, Cycle: cyc, Sinks: sinks, AuditSinks: auditSinks, Checks: opt.Checks, Warnings: warns,
 		Unknown: unknown, Incomplete: incomplete, Secrets: backends, IntentDir: opt.IntentDir, Allocs: aplan.Writes,
-		InputCounts: counts}, nil
+		InputCounts: counts}
+	l.Hashes = hashes(docs, inputs, l)
+	if opt.ExpectRevision != "" && opt.ExpectRevision != l.Revision() {
+		return nil, &core.RejectError{Diagnostics: []core.Diagnostic{{Severity: core.Reject, Target: "--expect-revision",
+			Message: fmt.Sprintf("intent の revision が %s で、--expect-revision の %s と違う（plan を出し直して確かめる）", l.Revision(), opt.ExpectRevision)}}}
+	}
+	return l, nil
 }
 
 // uncertain は Uncertain の診断の Target を、宣言（Unknown にする）か provider・

@@ -103,6 +103,26 @@ type Marks struct {
 	// バージョン（E-J12・N-S1・N-P3・不変条件 23）。無い provider はまだ受け入れていない
 	// （Record を失ったときも受け入れを待つ側に寄る、§5.1）。
 	ProviderVersions map[string]VersionMark `json:"provider_versions,omitempty"`
+	// Hashes は前の cycle の intent・外部入力・Expand の出力のハッシュ（変更の原因を決める、
+	// E-J13）。無ければ前の cycle と比べられない（最初の cycle・Record を失った）。
+	Hashes *Hashes `json:"hashes,omitempty"`
+	// Causes は前の cycle に残った変更（Apply しなかった・効かなかった）の原因と宣言の
+	// ハッシュ。宣言が同じなら次の cycle も同じ原因を付ける（E-J13）。
+	Causes map[string]CauseMark `json:"causes,omitempty"`
+}
+
+// Hashes は 1 cycle の Expand の入力と出力のハッシュ（E-J13・E-J9）。Intent は intent の
+// ファイルの内容、Inputs は外部入力、Output は Expand の出力（intent の revision）。
+type Hashes struct {
+	Intent string `json:"intent"`
+	Inputs string `json:"inputs"`
+	Output string `json:"output"`
+}
+
+// CauseMark は残った変更 1 件の原因。Desired は宣言のハッシュ（宣言に無いものは空）。
+type CauseMark struct {
+	Cause   string `json:"cause"`
+	Desired string `json:"desired,omitempty"`
 }
 
 // VersionMark は provider 1 つのバージョンの marks。Pending は今のバージョンが Version と

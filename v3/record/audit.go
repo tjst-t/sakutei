@@ -64,6 +64,10 @@ type Entry struct {
 	// provider のバージョンの受け入れ（version.accept、不変条件 23）。
 	Provider string `json:"provider,omitempty"`
 	Version  string `json:"version,omitempty"`
+	// 変更の原因（intent・input・drift）と、その cycle の intent の revision（Expand の
+	// 出力のハッシュ、E-J13・E-K7）。
+	Cause          string `json:"cause,omitempty"`
+	IntentRevision string `json:"intent_revision,omitempty"`
 }
 
 // Audit は audit のハッシュチェーンへの追記。
@@ -73,7 +77,12 @@ type Audit struct {
 	prev string
 	file int   // 今のファイルの番号（無ければ 0）
 	size int64 // 今のファイルの大きさ
+	// revision は行に intent_revision が無ければ付ける revision（SetRevision）。
+	revision string
 }
+
+// SetRevision は、このあと追記する行に intent の revision を付ける（cycle が使う、E-K7）。
+func (a *Audit) SetRevision(rev string) { a.revision = rev }
 
 // Audit は audit のハッシュチェーンを開き、最後の行を読んで続きを書ける状態にする。
 // 最後の行が切れている・読めないときはエラーにする（チェーンを書き換えて直さない）。
@@ -123,6 +132,9 @@ func (r *Record) Audit() (*Audit, error) {
 // Append は 1 行を足す。書けたら Seq を返す。
 func (a *Audit) Append(e Entry) (uint64, error) {
 	e.Seq, e.Prev = a.seq+1, a.prev
+	if e.IntentRevision == "" {
+		e.IntentRevision = a.revision
+	}
 	line, err := json.Marshal(e)
 	if err != nil {
 		return 0, err
