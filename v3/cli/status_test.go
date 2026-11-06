@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"reflect"
 	"regexp"
@@ -94,28 +95,18 @@ func (h *human) daemonStatus() []byte {
 	return body
 }
 
-// status（§2.1・§5.3、#232）：daemon が無くても Record から状態を出し、同じ intent・
-// Record について daemon の /status と同じ JSON になる。違うのは cycle が Record に
-// 書いた結果（events・deliveries）だけ。何も書かない（不変条件 30）。
-func TestStatusMatchesDaemon(t *testing.T) {
-	h := newHuman(t, statusIntent)
-	write(t, h.config, readFile(t, h.config)+"listen:\n  read: {address: \"127.0.0.1:0\"}\n")
-	write(t, h.state, `{"sw/device/gw1": {"availability": "present", "fields": {"os": "1.0", "note": "a"}},
- "sw/device/gw2": {"availability": "present", "fields": {"os": "1.0", "note": "x"}}}`+"\n")
-	if code, _, errOut := h.run("start", "gw-upgrade", "--record", h.recd, "--as", "carol"); code != 0 {
-		t.Fatal(errOut)
-	}
-	// 1 cycle 目で承認の依頼と Procedure の run を作り、件数の marks を残す。
-	if code, out := h.reconcile(); code != cli.ExitRemaining {
-		t.Fatalf("exit=%d\n%s", code, out)
-	}
-	daemon := h.daemonStatus()
-
+// statusJSON は status --json を走らせ、Record を含むディレクトリが変わらないことを
+// 確かめて、daemon の /status と比べる。daemon の cycle が Record に書いた結果
+// （events・deliveries）だけは status に無い。
+func (h *human) statusJSON(daemon []byte) string {
+	h.t.Helper()
+	t := h.t
 	before := snapshot(t, filepath.Dir(h.recd))
 	code, out, errOut := h.run("status", "--intent", h.intent, "--config", h.config, "--record", h.recd, "--json")
 	if code != cli.ExitOK {
 		t.Fatalf("exit=%d %s\n%s", code, errOut, out)
 	}
+	h.unchanged(before)
 	var got, want map[string]any
 	if err := json.Unmarshal([]byte(out), &got); err != nil {
 		t.Fatalf("%v\n%s", err, out)
@@ -131,13 +122,51 @@ func TestStatusMatchesDaemon(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("status と /status が違う:\nstatus:\n%s\n/status:\n%s", out, daemon)
 	}
+	return out
+}
+
+// unchanged は Record を含むディレクトリが before から変わっていないことを確かめる。
+func (h *human) unchanged(before map[string]fileState) {
+	h.t.Helper()
+	after := snapshot(h.t, filepath.Dir(h.recd))
+	if reflect.DeepEqual(before, after) {
+		return
+	}
+	for p, st := range after {
+		if before[p] != st {
+			h.t.Errorf("変わった: %s", p)
+		}
+	}
+	for p := range before {
+		if _, ok := after[p]; !ok {
+			h.t.Errorf("消えた: %s", p)
+		}
+	}
+}
+
+// status（§2.1・§5.3、#232）：daemon が無くても Record から状態を出し、同じ intent・
+// Record について daemon の /status と同じ JSON になる。何も書かない（不変条件 30）。
+func TestStatusMatchesDaemon(t *testing.T) {
+	h := newHuman(t, statusIntent)
+	write(t, h.config, readFile(t, h.config)+"listen:\n  read: {address: \"127.0.0.1:0\"}\n")
+	write(t, h.state, `{"sw/device/gw1": {"availability": "present", "fields": {"os": "1.0", "note": "a"}},
+ "sw/device/gw2": {"availability": "present", "fields": {"os": "1.0", "note": "x"}}}`+"\n")
+	if code, _, errOut := h.run("start", "gw-upgrade", "--record", h.recd, "--as", "carol"); code != 0 {
+		t.Fatal(errOut)
+	}
+	// 1 cycle 目で承認の依頼と Procedure の run を作り、件数の marks を残す。
+	if code, out := h.reconcile(); code != cli.ExitRemaining {
+		t.Fatalf("exit=%d\n%s", code, out)
+	}
+	out := h.statusJSON(h.daemonStatus())
 	for _, s := range []string{`"action": "pending"`, `"policies": [`, `"op": "unmanaged"`, `"procedure": "gw-upgrade"`, `"waiting":`} {
 		if !strings.Contains(out, s) {
 			t.Errorf("%s が無い:\n%s", s, out)
 		}
 	}
 
-	code, out, errOut = h.run("status", "--intent", h.intent, "--config", h.config, "--record", h.recd)
+	before := snapshot(t, filepath.Dir(h.recd))
+	code, out, errOut := h.run("status", "--intent", h.intent, "--config", h.config, "--record", h.recd)
 	if code != cli.ExitOK {
 		t.Fatalf("exit=%d %s\n%s", code, errOut, out)
 	}
@@ -147,33 +176,46 @@ func TestStatusMatchesDaemon(t *testing.T) {
 			t.Errorf("%q が無い:\n%s", s, out)
 		}
 	}
-	if after := snapshot(t, filepath.Dir(h.recd)); !reflect.DeepEqual(before, after) {
-		for p, st := range after {
-			if before[p] != st {
-				t.Errorf("変わった: %s", p)
-			}
-		}
-		for p := range before {
-			if _, ok := after[p]; !ok {
-				t.Errorf("消えた: %s", p)
-			}
-		}
+	h.unchanged(before)
+}
+
+// provider のバージョンを受け入れていない新しい Record（#230）：cycle が受け入れ待ちで
+// 止まる状態でも、status は /status と同じ versions を出す。
+func TestStatusPendingVersion(t *testing.T) {
+	h := newHuman(t, statusIntent)
+	write(t, h.config, readFile(t, h.config)+"listen:\n  read: {address: \"127.0.0.1:0\"}\n")
+	if err := os.RemoveAll(h.recd); err != nil {
+		t.Fatal(err)
+	}
+	// 1 cycle 目で件数の marks を残す（daemon の cycle の Range の baseline を status と揃える）。
+	// 差分が出るので受け入れ待ちで止まる。
+	if code, out := h.reconcile(); code != cli.ExitHalted {
+		t.Fatalf("exit=%d\n%s", code, out)
+	}
+	out := h.statusJSON(h.daemonStatus())
+	if !strings.Contains(out, `"state": "pending"`) || !strings.Contains(out, `"provider": "sw"`) {
+		t.Fatalf("受け入れ待ちのバージョンが無い:\n%s", out)
 	}
 }
 
 // status は --record が要る。読み込み時にエラーにすれば終了コード 2。Record が無くても
-// 作らない。
+// 作らない。受け入れていない provider のバージョンを plan と同じく出す（#230）。
 func TestStatusArgs(t *testing.T) {
 	h := newHuman(t, statusIntent)
 	if code, _, errOut := h.run("status", "--intent", h.intent, "--config", h.config); code != cli.ExitError || !strings.Contains(errOut, "--record") {
 		t.Fatalf("exit=%d %s", code, errOut)
 	}
-	code, out, errOut := h.run("status", "--intent", h.intent, "--config", h.config, "--record", h.recd)
+	missing := filepath.Join(filepath.Dir(h.recd), "none")
+	code, out, errOut := h.run("status", "--intent", h.intent, "--config", h.config, "--record", missing, "--json")
+	if code != cli.ExitOK || !strings.Contains(out, `"state": "pending"`) {
+		t.Fatalf("exit=%d %s\n%s", code, errOut, out)
+	}
+	code, out, errOut = h.run("status", "--intent", h.intent, "--config", h.config, "--record", missing)
 	if code != cli.ExitOK || !strings.Contains(out, "Record: まだ cycle を回していない") {
 		t.Fatalf("exit=%d %s\n%s", code, errOut, out)
 	}
-	if entries := snapshot(t, filepath.Dir(h.recd)); entries[h.recd] != (fileState{}) {
-		t.Fatalf("Record を作った")
+	if _, err := os.Stat(missing); !os.IsNotExist(err) {
+		t.Fatalf("Record を作った: %v", err)
 	}
 	write(t, filepath.Join(h.intent, "dup.yaml"), "resources:\n  - {type: sw/device, id: gw1}\n")
 	if code, _, errOut := h.run("status", "--intent", h.intent, "--config", h.config, "--record", h.recd); code != cli.ExitRejected {

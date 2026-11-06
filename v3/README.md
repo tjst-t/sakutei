@@ -106,7 +106,7 @@ $ cd v3 && go run ./cmd/sakutei accept-version <provider> --record <dir> [--reas
 $ cd v3 && go run ./cmd/sakutei alloc release <pool> <value> --intent <dir> --record <dir> --reason … [--as <名前>]
 ```
 
-`status` は daemon が動いていなくても、intent・接続設定・Record を読んで観測し、daemon の `/status` と同じ内容（Resource ごとの状態・該当した Policy・unmanaged・承認待ち・Procedure の進捗）を出す。
+`status` は daemon が動いていなくても、intent・接続設定・Record を読んで観測し、daemon の `/status` と同じ内容（Resource ごとの状態・該当した Policy・unmanaged・承認待ち・Procedure の進捗・provider のバージョンの受け入れ待ち）を出す。
 
 - `--json` の形は `/status` と同じ。組み立ては daemon の `/plan` と同じ関数で、critical の step は daemon と同じく進められるものとして見る。
 - cycle が Record に書いた結果（`events`・`deliveries`）は出さない。
