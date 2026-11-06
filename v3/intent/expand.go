@@ -26,10 +26,12 @@ import (
 // ExpandStep は intent の expand: の 1 つ（§3.8、E-A11・N-A14・E-B5・E-A7）。
 // Kind は "go:<名前>"（cli.WithExpander で組み込んだもの）か "exec:<名前>"
 // （接続設定の expanders.<名前>）。Keys は exec の Expand が読む intent の
-// 最上位の field（go の Expand は自分で返す）。
+// 最上位の field（go の Expand は自分で返す）。Now は exec の Expand に渡す時刻の
+// 丸めの単位（hour か day。空なら渡さない。go の Expand は自分で返す）。
 type ExpandStep struct {
 	Kind   string
 	Keys   []string
+	Now    string
 	Origin core.Origin
 }
 
@@ -122,7 +124,7 @@ func (d *decoder) expand(n *yaml.Node) []ExpandStep {
 	var out []ExpandStep
 	for i, item := range d.list(n, "expand") {
 		path := fmt.Sprintf("expand[%d]", i)
-		obj := d.object(item, path, "kind", "keys")
+		obj := d.object(item, path, "kind", "keys", "now")
 		if obj == nil {
 			continue
 		}
@@ -144,6 +146,18 @@ func (d *decoder) expand(n *yaml.Node) []ExpandStep {
 			for j, kn := range d.list(v, path+".keys") {
 				if k, ok := d.str(kn, fmt.Sprintf("%s.keys[%d]", path, j)); ok {
 					s.Keys = append(s.Keys, k)
+				}
+			}
+		}
+		if v := obj["now"]; v != nil {
+			if kind != "exec" {
+				d.reject(v, path+".now", "now は exec の Expand だけに書く（go の Expand は時刻の丸めを自分で返す）")
+			}
+			if n, ok := d.str(v, path+".now"); ok {
+				if n != "hour" && n != "day" {
+					d.reject(v, path+".now", "hour か day を書く（%q が書かれている）", n)
+				} else {
+					s.Now = n
 				}
 			}
 		}

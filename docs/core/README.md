@@ -607,6 +607,7 @@ expand:
   - kind: go:template                  # Go で登録した変換（自分が読む field templates: を宣言する）
   - kind: go:netpolicy                 # network_policy: を fw/chain・pve-fw/rules に展開
   - {kind: "exec:compat", keys: [compatibility]}   # 外のコマンド（在りかは設定の expanders.compat）。stdin に入力の JSON、stdout に出力の JSON
+  - {kind: "exec:grants", keys: [grants], now: day} # 時刻を読む外のコマンド（入力の JSON の now に、日に丸めた時刻）
 pools:
   - name: vmid
     range: "100-199"
@@ -625,6 +626,7 @@ type Input struct {
     Intent []Document
     Inputs map[string]ExternalInput // {Data any; Reachable bool; Note string}
     Prior  Output                   // それより前の Expand の出力（読むだけ。compatibility table の照合が使う）
+    Now    time.Time                // cycle の開始時刻を時か日に丸めたもの（NowReader の Expand だけ。ほかは零値）
 }
 type Output struct {
     Resources   []Resource
@@ -640,6 +642,9 @@ type Output struct {
 type Expander interface {
     Keys() []string                      // intent の最上位で読む field
     Expand(ctx context.Context, in Input) (Output, error) // 足す分だけを返す
+}
+type NowReader interface {              // 時刻を読む Expand だけが持つ
+    NowRound() Round                     // "hour" か "day"
 }
 type Allocator interface {
     Pick(pool Pool, taken func(int64) bool, req AllocRequest) (int64, error) // 既定（FirstFree）は空きの先頭
@@ -659,9 +664,9 @@ type Allocator interface {
 | `blocks`・`reuse: false`・`template` | 区切った範囲・再利用しない・文字列への埋め込み | N-B13 |
 | 解放は人がする | 宣言から消えても値を返さない。`sakutei alloc release` で人が返す | N-B13・N-J4 |
 | `Allocator.Pick` の差し替え | 外の採番権威を使う | E-T4・N-T5 |
-| `Now`（任意・丸めた時刻） | 期限つきの宣言（期限つきの許可）を Expand が落とす。`Input` に日か時に丸めた時刻を足し、要る Expand だけが受け取る。**未実装**（§8.1）。期限つきの宣言を書く Expand と一緒に足す | N-B8・N-R1 |
+| `Now`（任意・丸めた時刻） | 期限つきの宣言（期限つきの許可）を Expand が落とす。`Input.Now` に、cycle の開始時刻を UTC で時か日に切り捨てた時刻を入れ、要る Expand だけが受け取る（Go の Expand は `NowReader` で単位を返し、外のコマンドの Expand は intent の `expand:` に `now: hour\|day` を書くと入力の JSON の `now` に RFC 3339 で入る）。ほかの Expand には渡さない。時刻は cycle を始めたときに 1 回取り、その cycle の Expand は全部それを丸めた値を受け取る（`plan`・`reconcile`・`status`・daemon で同じ。daemon は cycle の時刻、`/plan` は頼まれた時刻）。丸めるので出力が変わるのは多くて単位ごとに 1 回で、時刻そのものはハッシュに入れない。出力が変わればそれが新しい intent の revision になり、intent のファイルは同じなので変更の原因は外部入力（`input`）。`plan` で見た revision は、期限をまたいだ cycle では `--expect-revision` で止まる（出し直して確かめる）。golden のテストはケースの `now.txt` で時刻を固定する | N-B8・N-R1 |
 | 入力の差し替え | 本番の intent に、fake の外部入力・fake の secret・fake provider を差し込む（ツイン） | E-P4・N-P2・N-K8 |
-| 純粋さ | 同じ入力に同じ出力。golden のテストで確かめられる | N-P5 |
+| 純粋さ | 同じ入力（`Now` を含む）に同じ出力。golden のテストで確かめられる | N-P5 |
 | 出力のハッシュ | Expand の出力（採番の値と secret の世代を差し込み、検証したあとの宣言・Range・Policy（`--policy-set` で選んだ組）・Procedure・cycle の設定と、Unknown にした宣言）のハッシュが intent の revision。書いた場所（ファイルと行）は入れないので、コメントや並べ替えでは変わらない。`plan` が出し、`--expect-revision` で今の revision と違う cycle を止め（§5.5）、audit の `intent_revision` に残す（§5.1） | E-J9・E-L5・N-J9・E-K7 |
 | 入力のハッシュと原因 | 入力のハッシュは intent のファイルの内容と外部入力の 2 つ。前の cycle の 3 つのハッシュ（marks の `hashes`）と比べて、変更（Apply・Delete・prune と、観測だけの type のずれ）に原因を付ける：出力が変わらなければ「ずれ」（`drift`）、出力が変わって intent のファイルも変わったなら「宣言」（`intent`）、intent のファイルが同じなら「外部入力」（`input`。secret の世代・Expand のプログラムが変わったときもこれ）。前の cycle のハッシュが無い（最初の cycle・Record を失った）なら宣言。原因は cycle の単位で決める（同じ cycle に宣言を変えて別の Resource がずれれば、それも宣言になる。Resource ごとに分けるのは §1.4）。Apply しなかった・効かなかった変更は、原因と宣言のハッシュを marks の `causes` に置き、宣言が同じあいだは次の cycle も同じ原因を付ける。原因は `plan`・`reconcile` の結果（`/status`・`/plan` も）と audit の `cause` に出す | E-J13 |
 
@@ -1136,7 +1141,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 |---|---|---|
 | Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
 | Procedure の `disruption` の overrun（見積もりを過ぎたら重く知らせる） | §3.7 | 見積もりは gate・status・Event `Disruption` に見せるだけ |
-| Expand の `Now` | §3.8 | `Input` に時刻を渡さない |
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
 | SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |
 | `sdk/fake` の遅さの注入 | §6.2 | 観測の並び・失敗・ineffective Apply だけ注入できる |

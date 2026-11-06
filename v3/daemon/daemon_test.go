@@ -369,7 +369,7 @@ func TestWake(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- daemon.Run(ctx, daemon.Options{
-			Load: func(context.Context) (*load.Loaded, error) {
+			Load: func(context.Context, time.Time) (*load.Loaded, error) {
 				return &load.Loaded{Cycle: core.CycleSettings{Interval: time.Hour}}, nil
 			},
 			Record: rec, IntentDir: intentDir, Wake: hup,
@@ -477,7 +477,7 @@ func TestWakeOnRequests(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- daemon.Run(ctx, daemon.Options{
-			Load: func(context.Context) (*load.Loaded, error) {
+			Load: func(context.Context, time.Time) (*load.Loaded, error) {
 				return &load.Loaded{Cycle: core.CycleSettings{Interval: time.Hour}}, nil
 			},
 			Record: rec, Clock: &clock{t: base}, Wait: wait,

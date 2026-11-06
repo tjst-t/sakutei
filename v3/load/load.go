@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/tjst-t/sakutei/v3/alloc"
 	"github.com/tjst-t/sakutei/v3/condition"
@@ -72,6 +73,9 @@ type Options struct {
 	// 違えば reject する（--expect-revision。plan で見たものと同じものだけを進める、
 	// E-J9・E-L5・N-J9）。
 	ExpectRevision string
+	// Now は cycle の開始時刻。時刻を読む Expand に丸めて渡す（§3.8 の Now、N-B8・N-R1）。
+	// plan・reconcile・daemon は cycle を始めた時刻を入れる。零値なら読み込みを始めた時刻。
+	Now time.Time
 }
 
 // Loaded は読み込みと検証を通った結果。Resources の Fields は Schema の正規形。
@@ -145,7 +149,11 @@ func Load(ctx context.Context, opt Options) (*Loaded, error) {
 	for n, e := range cfg.Expanders {
 		execs[n] = e.Exec
 	}
-	out, err := expand.Run(ctx, docs, inputs, opt.Expanders, execs)
+	now := opt.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	out, err := expand.Run(ctx, docs, inputs, now, opt.Expanders, execs)
 	if err != nil {
 		return nil, fmt.Errorf("expand: %w", err)
 	}

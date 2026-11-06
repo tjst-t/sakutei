@@ -247,8 +247,12 @@ func (c common) loadOptions(o *options) load.Options {
 		ExpectRevision: *c.expectRevision}
 }
 
+// loadIntent は 1 cycle の読み込み。時刻を読む Expand には、cycle を始めた時刻（読み込みの
+// 前の時計の値）を渡す（§3.8 の Now。daemon の cycle と同じ）。
 func loadIntent(ctx context.Context, name string, c common, stderr io.Writer, o *options) (*load.Loaded, int, error) {
-	loaded, err := load.Load(ctx, c.loadOptions(o))
+	opt := c.loadOptions(o)
+	opt.Now = o.clock.Now()
+	loaded, err := load.Load(ctx, opt)
 	if err != nil {
 		if load.IsReject(err) {
 			fmt.Fprintf(stderr, "sakutei %s: 読み込み時にエラー（reject）:\n%v\n", name, err)

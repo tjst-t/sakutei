@@ -36,7 +36,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `graph` | `depends_on` と `when` から宣言の依存（上流・下流・quantifier の選択・循環）を作る |
 | `intent` | intent のディレクトリ（`*.yaml`・`*.yml`・`*.json`）を読む。最上位の `resources:`・`ranges:`・`policies:`・`policy_sets:`・`procedures:`・`cycle:`・`pools:`・`allocations:`・`expand:`・`inputs:` を Resource・Range・Policy・Procedure・cycle の設定・Policy の組などにする |
 | `config` | 接続設定（config ファイル）：`providers.<名前>.module`・`settings`、`sinks.<名前>.module`・`settings`・`streams`、`secret_backends.<名前>.module`、`expanders.<名前>.exec`、`inputs.<名前>.file`、`listen.read`。Range・exclusion・Policy は書けない（不変条件 24） |
-| `expand` | Expand の interface（`Expander`・`Input`・`Output`）、intent をそのまま読む `Passthrough`、`expand:` の順に呼ぶ `Run`、外部コマンドの Expand `Exec` |
+| `expand` | Expand の interface（`Expander`・`Input`・`Output`、時刻を読む Expand の `NowReader`）、intent をそのまま読む `Passthrough`、`expand:` の順に呼ぶ `Run`、外部コマンドの Expand `Exec` |
 | `expand/expandtest` | Expand の golden テスト（`Golden`：2 回呼んで出力が同じことと `golden.json` との一致を確かめる、N-P5） |
 | `alloc` | 採番。宣言の `{from_pool: …}` を intent のファイル `allocations/<pool>.yaml` の値で埋め、無ければ空きを選ぶ（`Resolve`）。cycle がロックを持ったまま、Apply する前にファイルと Record の写しに書く（`Persist`）。値を返すのは人（`Release`） |
 | `secret` | secret の generation を宣言の参照に付ける（`Stamp`。読めなければ Uncertain）。組み込みの secret backend `file` |
@@ -363,6 +363,11 @@ Expand（§3.8）：
 - cycle の 2 番目の処理で、intent の最上位の field をそのまま読む `Passthrough` のあと、intent の `expand:` に書いた順に Expand を呼び、出力を足していく。
   - `kind: go:<名前>`：`cli.WithExpander` で組み込んだもの。自分が読む intent の field を `Keys` で示す。
   - `kind: exec:<名前>`：接続設定の `expanders.<名前>.exec` のコマンド。読む field は `keys:`。stdin に入力の JSON を渡し、stdout に intent と同じ形の出力と `diagnostics` を受け取る。30 秒で時間切れ。
+- 時刻（`Input.Now`、N-B8・N-R1）：期限つきの宣言を落とす Expand だけが、cycle の開始時刻を UTC で時か日に切り捨てた時刻を受け取る。
+  - Go の Expand は `expand.NowReader`（`NowRound()` が `expand.RoundHour` か `expand.RoundDay`）を持つ。ほかの単位は読み込み時にエラーにする。
+  - 外部コマンドの Expand は intent の `expand:` に `now: hour` か `now: day` を書く。入力の JSON の `now` に RFC 3339（UTC）で入る。`go:` の Expand に `now:` を書くのは読み込み時にエラー。
+  - 持たない Expand の `Input.Now` は零値。
+  - 時刻は cycle を始めたときに 1 回取る（`load.Options.Now`）。`plan`・`reconcile`・`status` は読み込みの前の時計の値、daemon は cycle の時刻（`daemon.Cycle.At`。`daemon.Options.Load` に渡す）、`/plan`・`/graph` は頼まれたときの時計の値。同じ cycle の Expand は全部同じ時刻を丸めた値を受け取る。
 - Expand は足す分だけを返す。前の宣言を変えられるのは、依存を足す `DependsOn` だけ。
 - 次は読み込み時にエラーにする：組み込まれていない Expand、同じ field を 2 つの Expand が読む宣言、誰も読まない field。
 - 外部コマンドが失敗すれば、その cycle は読み込めない（終了コード 1。daemon は health に残して回り続ける）。
@@ -384,7 +389,7 @@ Expand（§3.8）：
 
 golden テスト（N-P5）：
 
-- `expand/expandtest.Golden` は、`testdata/<ケース>/intent/` と任意の `inputs.json` で Expand を 2 回呼ぶ。出力が同じこと（純粋さ）と `golden.json` との一致を確かめる。
+- `expand/expandtest.Golden` は、`testdata/<ケース>/intent/` と任意の `inputs.json`・`now.txt`（cycle の開始時刻、RFC 3339。無ければ零値の時刻）で Expand を 2 回呼ぶ。出力が同じこと（純粋さ）と `golden.json` との一致を確かめる。
 - `go test -update` で golden を書き直す。
 - Go の Expand にも外部コマンドの Expand にも使える。
 
@@ -721,6 +726,7 @@ $ sakutei --intent intent --config config.yaml --record /var/lib/sakutei/advance
 - `plan`・`reconcile`・`status` は結果に revision を出す（JSON の `revision`、文の「intent の revision」）。
 - `--expect-revision <revision>`（`plan`・`reconcile`・`status`・daemon）は、今の revision と違えば読み込みで reject する（終了コード 2。その cycle は何もしない）。daemon は最初の cycle なら始めず、その後の cycle は health に残して回り続ける。
 - 変更（create・update・delete・prune と、観測だけの type の drift）に原因（JSON の `cause`、文の「原因」）を付ける。前の cycle の marks の `hashes` と比べて、`output` が同じなら `drift`、`output` が変わって `intent` も変わったなら `intent`、`intent` が同じなら `input`（secret の世代・Expand のプログラムが変わったときも）。marks に `hashes` が無ければ `intent`。
+- 時刻を読む Expand（`Input.Now`）の出力が時刻で変わったときも、`output` が変わり `intent` は同じなので `input`。時刻そのものはハッシュに入れない（丸めた時刻で出力が変わらなければ revision も変わらない）。`plan` のあとで期限をまたげば、`--expect-revision` で止まる。
 - 原因は cycle の単位で決める。Apply しなかった・効かなかった変更は marks の `causes` に原因と宣言のハッシュを置き、宣言が同じあいだは次の cycle も同じ原因を付ける（承認待ち・freeze のあとに Apply しても、出たときの原因で残る）。
 - audit は、Apply・Delete・prune の行に `cause` を、cycle が書く行に全部 `intent_revision` を残す。
 - ハッシュを知らない入力（`cycle.Input.Hashes` が空。テストで直接組んだ入力）では原因を付けず、marks の `hashes` も書き換えない。

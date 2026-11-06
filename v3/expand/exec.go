@@ -36,8 +36,9 @@ const ExecTimeout = 30 * time.Second
 // JSON を 1 つ渡し、stdout から出力の JSON を 1 つ読む。
 //
 // 入力：{"intent": {"<field>": [{"doc", "line", "value"}…]}, "inputs": {…},
-// "prior": {"resources": [{"type", "id", "ensure", "labels", "fields", "reason"}…]}}。
-// intent は Claimed の field だけ。
+// "prior": {"resources": [{"type", "id", "ensure", "labels", "fields", "reason"}…]},
+// "now": "<RFC 3339 の UTC の時刻>"}。intent は Claimed の field だけ。now は intent の
+// expand: に now: hour|day を書いたときだけ入る（cycle の開始時刻をその単位に丸めたもの）。
 //
 // 出力：intent と同じ形の resources:・ranges:・policies:・procedures: と、
 // diagnostics: [{"severity": "reject|warn|unknown", "target", "message"}]。
@@ -47,10 +48,14 @@ type Exec struct {
 	Name    string
 	Path    string
 	Claimed []string
+	Now     Round // intent の expand: の now:（空なら時刻を渡さない）
 }
 
 // Keys は intent の expand: の keys。
 func (e *Exec) Keys() []string { return e.Claimed }
+
+// NowRound は intent の expand: の now:。
+func (e *Exec) NowRound() Round { return e.Now }
 
 type execResource struct {
 	Type   string            `json:"type"`
@@ -73,6 +78,7 @@ func (e *Exec) Expand(ctx context.Context, in Input) (Output, error) {
 		Intent map[string][]execSection  `json:"intent"`
 		Inputs map[string]ExternalInput  `json:"inputs"`
 		Prior  map[string][]execResource `json:"prior"`
+		Now    string                    `json:"now,omitempty"`
 	}{Intent: map[string][]execSection{}, Inputs: in.Inputs, Prior: map[string][]execResource{"resources": {}}}
 	for _, k := range e.Claimed {
 		req.Intent[k] = []execSection{}
@@ -82,6 +88,9 @@ func (e *Exec) Expand(ctx context.Context, in Input) (Output, error) {
 	}
 	if req.Inputs == nil {
 		req.Inputs = map[string]ExternalInput{}
+	}
+	if e.Now != "" {
+		req.Now = in.Now.UTC().Format(time.RFC3339)
 	}
 	for _, r := range in.Prior.Resources {
 		er := execResource{Type: r.ID.Type, ID: r.ID.Name, Labels: r.Labels, Fields: r.Fields, Reason: r.Reason}

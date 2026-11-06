@@ -48,7 +48,8 @@ var beforeEnd func()
 // Options は daemon の入力。
 type Options struct {
 	// Load は cycle ごとに intent と接続設定を読み直す（cycle ごとに desired を出し直す、P1）。
-	Load   func(ctx context.Context) (*load.Loaded, error)
+	// now は cycle を始めた時刻（Cycle.At）で、時刻を読む Expand に渡す（§3.8 の Now）。
+	Load   func(ctx context.Context, now time.Time) (*load.Loaded, error)
 	Record *record.Record
 	Clock  core.Clock // nil なら計算機の時計
 	// IntentDir は変更を見て起きる intent のディレクトリ（空なら見ない、E-N5）。
@@ -102,7 +103,7 @@ func Run(ctx context.Context, opt Options) error {
 	for n := 1; ; n++ {
 		c := Cycle{N: n, At: clock.Now()}
 		w.begin()
-		loaded, err := opt.Load(ctx)
+		loaded, err := opt.Load(ctx, c.At)
 		if err != nil {
 			// 読めない cycle は何もしない。health にだけ残す（E-K11）。前の cycle の間隔を使う。
 			c.Err, c.Rejected = err, load.IsReject(err)

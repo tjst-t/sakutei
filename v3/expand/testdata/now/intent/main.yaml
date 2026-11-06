@@ -1,0 +1,6 @@
+# 期限つきの宣言。now.txt の時刻（日に丸める）で temp は期限を過ぎている。
+expand:
+  - kind: go:grants
+grants:
+  - {id: temp, until: "2026-11-06T00:00:00Z"}
+  - {id: keep, until: "2026-11-07T00:00:00Z"}

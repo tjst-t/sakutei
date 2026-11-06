@@ -20,6 +20,8 @@
 //	testdata/<場合>/
 //	├── intent/*.yaml     # intent（expand: で Expand を選ぶ）
 //	├── inputs.json       # 任意。外部入力 {"<名前>": {"reachable": true, "data": …}}
+//	├── now.txt           # 任意。cycle の開始時刻（RFC 3339）。時刻を読む Expand に丸めて渡す
+//	│                     # （無ければ零値の時刻）
 //	└── golden.json       # 期待する出力（go test -update で書き直す）
 package expandtest
 
@@ -30,7 +32,9 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/expand"
@@ -39,7 +43,7 @@ import (
 
 var update = flag.Bool("update", false, "golden のファイルを書き直す")
 
-// Golden は dir の intent と外部入力で Expand を 2 回呼び、出力が同じこと（純粋さ）と
+// Golden は dir の intent と外部入力と時刻で Expand を 2 回呼び、出力が同じこと（純粋さ）と
 // golden.json と同じことを確かめる。gos は Go の Expand、execs は外のコマンドの
 // Expand（名前 → パス）。
 func Golden(t *testing.T, dir string, gos map[string]expand.Expander, execs map[string]string) {
@@ -54,8 +58,14 @@ func Golden(t *testing.T, dir string, gos map[string]expand.Expander, execs map[
 			t.Fatalf("inputs.json: %v", err)
 		}
 	}
+	var now time.Time
+	if data, err := os.ReadFile(filepath.Join(dir, "now.txt")); err == nil {
+		if now, err = time.Parse(time.RFC3339, strings.TrimSpace(string(data))); err != nil {
+			t.Fatalf("now.txt: %v", err)
+		}
+	}
 	run := func() []byte {
-		out, err := expand.Run(context.Background(), docs, inputs, gos, execs)
+		out, err := expand.Run(context.Background(), docs, inputs, now, gos, execs)
 		if err != nil {
 			t.Fatalf("Expand: %v", err)
 		}

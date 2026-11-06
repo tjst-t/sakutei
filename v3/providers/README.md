@@ -1334,7 +1334,7 @@ network_policy:
 
 各 Expand の golden テスト：
 
-- 置き場所は `expanders/*/testdata/<ケース>/`（`intent/`・任意の `inputs.json`・`golden.json`）。
+- 置き場所は `expanders/*/testdata/<ケース>/`（`intent/`・任意の `inputs.json`・任意の `now.txt`（時刻を読む Expand に渡す cycle の開始時刻）・`golden.json`）。
 - コアの `expand/expandtest.Golden` で 2 回呼び、同じ出力になること（純粋さ）と golden との一致を確かめる（N-P5）。
 - 意図した変更なら、`go test ./expanders/... -update` で golden を書き直す。
 

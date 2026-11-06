@@ -1,0 +1,4 @@
+# 外のコマンドの Expand に、日に丸めた時刻を渡す。
+expand:
+  - {kind: "exec:stamp", keys: [stamp], now: day}
+stamp: {}

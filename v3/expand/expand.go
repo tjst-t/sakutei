@@ -22,6 +22,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/intent"
@@ -41,6 +42,10 @@ type ExternalInput struct {
 type Input struct {
 	Intent []intent.Document
 	Inputs map[string]ExternalInput
+	// Now は cycle の開始時刻を、Expand が NowRound で選んだ単位（時か日）に UTC で
+	// 切り捨てたもの（期限つきの宣言を落とす、N-B8・N-R1）。時刻を読まない Expand には
+	// 零値。同じ cycle の Expand は同じ時刻から丸めた値を受け取る。
+	Now time.Time
 	// Prior はそれより前（intent をそのまま読んだものと、前の Expand）の出力。
 	// 読むだけ（compatibility table の照合などが使う、E-A7）。
 	Prior Output
@@ -100,14 +105,44 @@ func (o *Output) add(x Output) {
 }
 
 // Expander は intent と外部入力から宣言を作る（E-A11・N-A14・N-E7・N-B15）。
-// 同じ入力に同じ出力を返す（N-P5・不変条件 26）。時刻・乱数・外への問い合わせを
-// 使わない。返すのは足す分だけ（Prior を返し直さない。前の宣言を変えるのは依存を
+// 同じ入力に同じ出力を返す（N-P5・不変条件 26）。乱数・外への問い合わせを使わず、
+// 時刻は Input.Now（NowReader の Expand だけ）だけを読む。返すのは足す分だけ（Prior を返し直さない。前の宣言を変えるのは依存を
 // 足す DependsOn だけ）。
 type Expander interface {
 	// Keys は intent の最上位で、この Expand が読む field（network_policy: など）。
 	// Passthrough はこれを読まず、reject もしない。
 	Keys() []string
 	Expand(ctx context.Context, in Input) (Output, error)
+}
+
+// Round は Expand に渡す時刻の丸めの単位（§3.8 の Now）。
+type Round string
+
+// 時刻の丸めの単位。
+const (
+	RoundHour Round = "hour" // 時に切り捨てる
+	RoundDay  Round = "day"  // 日（UTC の 0 時）に切り捨てる
+)
+
+// Valid は知っている単位か。
+func (r Round) Valid() bool { return r == RoundHour || r == RoundDay }
+
+// Of は t を UTC でこの単位に切り捨てる。単位が無い・知らないなら零値。
+func (r Round) Of(t time.Time) time.Time {
+	switch r {
+	case RoundHour:
+		return t.UTC().Truncate(time.Hour)
+	case RoundDay:
+		return t.UTC().Truncate(24 * time.Hour)
+	}
+	return time.Time{}
+}
+
+// NowReader は時刻を読む Expand（期限つきの宣言を落とすなど、N-B8・N-R1）。これを
+// 持つ Expand だけが Input.Now を受け取る。丸めるので、出力が変わるのは多くて単位ごとに
+// 1 回（intent の revision もそのときだけ変わる）。空を返せば時刻を受け取らない。
+type NowReader interface {
+	NowRound() Round
 }
 
 // Passthrough は intent に書いた最上位の field をそのまま読む。Claimed は Expand の
@@ -140,10 +175,11 @@ func (p Passthrough) Expand(_ context.Context, in Input) (Output, error) {
 func (Passthrough) Keys() []string { return intent.TopKeys }
 
 // Run は Passthrough と、intent の expand: に書いた順の Expand を呼び、出力を
-// 足していく（§2.1 の Stage 2）。gos は Go で組み込んだ Expand、execs は接続設定の
-// expanders（名前 → コマンドのパス）。名前の無い Expand・同じ field を 2 つの Expand が
-// 読む宣言は Reject の診断にして、Expand を呼ばずに返す。
-func Run(ctx context.Context, docs []intent.Document, inputs map[string]ExternalInput, gos map[string]Expander, execs map[string]string) (Output, error) {
+// 足していく（§2.1 の Stage 2）。now は cycle の開始時刻で、NowReader の Expand に
+// 丸めて渡す。gos は Go で組み込んだ Expand、execs は接続設定の expanders（名前 →
+// コマンドのパス）。名前の無い Expand・同じ field を 2 つの Expand が読む宣言・知らない
+// 丸めの単位は Reject の診断にして、Expand を呼ばずに返す。
+func Run(ctx context.Context, docs []intent.Document, inputs map[string]ExternalInput, now time.Time, gos map[string]Expander, execs map[string]string) (Output, error) {
 	steps := intent.ScanExpand(docs)
 	var chain []Expander
 	var claimed []string
@@ -170,8 +206,13 @@ func Run(ctx context.Context, docs []intent.Document, inputs map[string]External
 				diags = append(diags, reject(s.Origin, "expand", "外の Expand %q が接続設定の expanders に無い", name))
 				continue
 			}
-			ex = &Exec{Name: name, Path: path, Claimed: s.Keys}
+			ex = &Exec{Name: name, Path: path, Claimed: s.Keys, Now: Round(s.Now)}
 			keys = s.Keys
+		}
+		if nr, ok := ex.(NowReader); ok {
+			if r := nr.NowRound(); r != "" && !r.Valid() {
+				diags = append(diags, reject(s.Origin, "expand", "%s が知らない時刻の丸め %q を返した（hour か day）", s.Kind, r))
+			}
 		}
 		for _, k := range keys {
 			if o, dup := owner[k]; dup {
@@ -192,7 +233,11 @@ func Run(ctx context.Context, docs []intent.Document, inputs map[string]External
 		return out, nil
 	}
 	for i, ex := range chain {
-		got, err := ex.Expand(ctx, Input{Intent: docs, Inputs: inputs, Prior: out})
+		in := Input{Intent: docs, Inputs: inputs, Prior: out}
+		if nr, ok := ex.(NowReader); ok {
+			in.Now = nr.NowRound().Of(now)
+		}
+		got, err := ex.Expand(ctx, in)
 		if err != nil {
 			return Output{}, fmt.Errorf("%s: %w", steps[i].Kind, err)
 		}

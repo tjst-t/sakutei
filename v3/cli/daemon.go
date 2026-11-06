@@ -66,11 +66,15 @@ func daemonMain(ctx context.Context, name string, c common, stdout, stderr io.Wr
 	defer cancel()
 
 	lopt := c.loadOptions(o)
-	loadFn := func(ctx context.Context) (*load.Loaded, error) { return load.Load(ctx, lopt) }
+	loadFn := func(ctx context.Context, now time.Time) (*load.Loaded, error) {
+		opt := lopt
+		opt.Now = now
+		return load.Load(ctx, opt)
+	}
 	srv := &readapi.Server{
 		RecordDir: rec.Dir(),
 		Plan: func(ctx context.Context) (plan.Result, error) {
-			l, err := loadFn(ctx)
+			l, err := loadFn(ctx, o.clock.Now())
 			if err != nil {
 				return plan.Result{}, err
 			}
@@ -78,7 +82,7 @@ func daemonMain(ctx context.Context, name string, c common, stdout, stderr io.Wr
 			return r, nil
 		},
 		Graph: func(ctx context.Context) (readapi.Graph, error) {
-			l, err := loadFn(ctx)
+			l, err := loadFn(ctx, o.clock.Now())
 			if err != nil {
 				return readapi.Graph{}, err
 			}
