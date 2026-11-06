@@ -23,6 +23,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
 	"github.com/tjst-t/sakutei/v3/providers/secretbackend"
@@ -143,11 +144,22 @@ func (f *fileStore) replace(_ context.Context, kind, name string, v secretValue)
 	return nil
 }
 
-// put は一時ファイルに書いてから rename で置き換える。
+// put は一時ファイルに書いてから rename で置き換える。世代（secret.File の Generation）は
+// 更新時刻と大きさで決まるので、置き換えた中身の更新時刻を今のものより必ず後にする
+// （ファイルシステムの時刻の粒度は粗く、同じ長さの値をすぐ書き直すと世代が同じになる）。
 func (f *fileStore) put(path, value string, mode os.FileMode) error {
 	tmp, err := writeTemp(path, value, mode)
 	if err != nil {
 		return err
+	}
+	if old, err := os.Stat(path); err == nil {
+		if st, err := os.Stat(tmp); err == nil && !st.ModTime().After(old.ModTime()) {
+			t := old.ModTime().Add(time.Microsecond)
+			if err := os.Chtimes(tmp, t, t); err != nil {
+				os.Remove(tmp)
+				return fmt.Errorf("%s の更新時刻を進められない: %v", filepath.Base(path), pathErr(err))
+			}
+		}
 	}
 	if err := os.Rename(tmp, path); err != nil {
 		os.Remove(tmp)
