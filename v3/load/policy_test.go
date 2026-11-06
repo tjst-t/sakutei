@@ -37,6 +37,7 @@ policies:
   - name: legacy
     select: {type: dns/record, labels: {site: legacy}}
     mode: report
+    observe_every: 4
 `})
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +47,7 @@ policies:
 			Budget: &core.Budget{PerCycle: 20, DestructivePerCycle: 3, DestructivePerWindow: 10, Window: 24 * time.Hour,
 				MaxIneffectiveApplies: 2}},
 		{Name: "legacy", Select: core.Selector{Types: []string{"dns/record"}, Labels: map[string]string{"site": "legacy"}},
-			Mode: core.ModeReport, Origin: core.Origin{File: "p.yaml", Line: 11}},
+			Mode: core.ModeReport, ObserveEvery: 4, Origin: core.Origin{File: "p.yaml", Line: 11}},
 	}
 	if !reflect.DeepEqual(l.Policies, want) {
 		t.Fatalf("got  %+v\nwant %+v", l.Policies, want)
@@ -116,7 +117,10 @@ func TestLoadRejectsPolicies(t *testing.T) {
 		{"window だけ", "policies:\n  - {name: a, select: {all: true}, budget: {window: 1h}}\n", []string{"window は destructive_per_window と一緒に"}},
 		{"window が無い", "policies:\n  - {name: a, select: {all: true}, budget: {destructive_per_window: 3}}\n", []string{"destructive_per_window には window を書く"}},
 		{"空の budget", "policies:\n  - {name: a, select: {all: true}, budget: {}}\n", []string{"上限を 1 つ以上"}},
-		{"Stage 9 に無い field", "policies:\n  - {name: a, select: {all: true}, observe_every: 2}\n", []string{`知らない field "observe_every"`}},
+		{"observe_every が 0", "policies:\n  - {name: a, select: {all: true}, observe_every: 0}\n", []string{"observe_every", "1 以上の整数"}},
+		{"observe_every が文字列", "policies:\n  - {name: a, select: {all: true}, observe_every: 5m}\n", []string{"observe_every", "1 以上の整数"}},
+		{"allow と observe_every", "policies:\n  - {name: a, select: {labels: {a: b}}, observe_every: 2, allow: {kind: delete, max_count: 1}}\n", []string{"allow の Policy に observe_every は書けない"}},
+		{"知らない field", "policies:\n  - {name: a, select: {all: true}, observe_evry: 2}\n", []string{`知らない field "observe_evry"`}},
 		{"読めない window", "policies:\n  - {name: a, select: {all: true}, windows: [\"Satu 02:00-04:00\"]}\n", []string{`曜日 "Satu"`}},
 		{"空の window", "policies:\n  - {name: a, select: {all: true}, windows: [\"02:00-02:00\"]}\n", []string{"空"}},
 		{"知らない tz", "policies:\n  - {name: a, select: {all: true}, windows: [\"02:00-04:00 Asia/Tokio\"]}\n", []string{`tz "Asia/Tokio"`}},
