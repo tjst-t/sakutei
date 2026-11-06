@@ -30,6 +30,9 @@
 //	  - type: dns/record
 //	    id: www.example.com./A       # <FQDN>/<型>
 //	    fields: {value: 192.0.2.10, ttl: 300}
+//	  - type: dns/record
+//	    id: mail.example.com./A
+//	    fields: {value: 192.0.2.25, soa_serial: keep}   # このレコードを書き換えてもシリアルを上げない
 //
 // 決まり：
 //
@@ -38,10 +41,14 @@
 //   - $ORIGIN・$TTL・@・相対名・省いた owner・括弧の複数行・コメントを読む。名前は
 //     小文字の FQDN にそろえ、名前を持つ型（NS・CNAME・PTR・MX・SRV）の値の中の
 //     名前も FQDN にする。宣言はこの正規形で書く（違えば正規形を示してエラーにする、E-I7）。
-//   - field は value（1 つの値）・values（値の集合、ラウンドロビン）・ttl。value と
-//     values は一緒に書けない。SOA は宣言できない（provider が持つ）。
+//   - field は value（1 つの値）・values（値の集合、ラウンドロビン）・ttl・soa_serial。
+//     value と values は一緒に書けない。SOA は宣言できない（provider が持つ）。
 //   - 書き換えた Apply・Delete のときだけ SOA のシリアルを上げる（YYYYMMDDnn の形
-//     なら今日の日付の 00 か +1 の大きいほう、ほかは +1、E-B1）。
+//     なら今日の日付の 00 か +1 の大きいほう、ほかは +1、E-B1）。32 ビットの上限を
+//     超えるなら書かずに失敗する。soa_serial は bump（既定、上げる）か keep（上げない。
+//     シリアルの採番を別のツールや人に任せるゾーン）。宣言した record の Apply・Delete
+//     に効く。宣言の無い record を prune で消すときは上げる。シリアルも soa_serial も
+//     Diff の対象にしない（観測しない）。
 //   - 書き込みは同じディレクトリの一時ファイルに書いて rename。触った RRset 以外の
 //     行は書いたまま残す。
 //   - ゾーンファイルが無い・読めない・形の誤りは Unknown（Absent とは見なさない、不変条件 3）。
@@ -78,6 +85,9 @@ type Provider struct {
 	reloadCmd []string
 	// zones は intent の Range の zone（Validate で受け取る、E-B1）。
 	zones []string
+	// keep は soa_serial: keep を書いた record の ID の名前（Validate で受け取る。
+	// Delete は宣言を受け取らないので）。
+	keep map[string]bool
 	// Now は SOA のシリアルの日付に使う（テストで差し替える）。
 	Now func() time.Time
 }
@@ -127,9 +137,20 @@ func (p *Provider) Schema() core.Schema {
 			"value":  {Type: core.String},
 			"values": {Type: core.Set},
 			"ttl":    {Type: core.Int},
+			// soa_serial は書き換えたときの SOA のシリアルの扱い。観測しない。
+			FieldSOASerial: {Type: core.String, Match: func(any, any) bool { return true }},
 		}},
 	}}
 }
+
+// FieldSOASerial は SOA のシリアルを上げるか（SerialBump・SerialKeep）の field。
+const FieldSOASerial = "soa_serial"
+
+// soa_serial の値。
+const (
+	SerialBump = "bump" // 既定。書き換えたら上げる
+	SerialKeep = "keep" // 上げない
+)
 
 // supported は宣言できる型。
 var supported = map[string]bool{"A": true, "AAAA": true, "CNAME": true, "MX": true, "TXT": true, "NS": true,
@@ -189,9 +210,7 @@ func (p *Provider) Validate(res []core.Resource, ranges []core.Range) []core.Dia
 		}
 		zones = append(zones, z)
 	}
-	p.mu.Lock()
-	p.zones = zones
-	p.mu.Unlock()
+	keep := map[string]bool{}
 	for _, r := range res {
 		target := r.ID.String()
 		name, typ, ok := split(r.ID)
@@ -245,7 +264,20 @@ func (p *Provider) Validate(res []core.Resource, ranges []core.Range) []core.Dia
 		if t, ok := r.Fields["ttl"].(int64); ok && (t < 0 || t > 2147483647) {
 			rej(r.Origin, target, "ttl は 0〜2147483647")
 		}
+		if v, ok := r.Fields[FieldSOASerial]; ok {
+			switch v {
+			case SerialBump:
+			case SerialKeep:
+				keep[r.ID.Name] = true
+			default:
+				rej(r.Origin, target, "soa_serial %v は %s か %s で書く", v, SerialBump, SerialKeep)
+			}
+		}
 	}
+	p.mu.Lock()
+	p.zones = zones
+	p.keep = keep
+	p.mu.Unlock()
 	return diags
 }
 
@@ -339,7 +371,8 @@ func (p *Provider) List(_ context.Context, r core.Range) (core.Listing, error) {
 	return core.Listing{IDs: ids, Complete: true}, nil
 }
 
-// Apply は RRset を宣言の値で置き換え、SOA のシリアルを上げる（E-B1）。
+// Apply は RRset を宣言の値で置き換え、SOA のシリアルを上げる（soa_serial: keep
+// なら上げない、E-B1）。
 func (p *Provider) Apply(ctx context.Context, _ core.WriteContext, id core.ID, desired core.Fields, current core.Observation) error {
 	name, typ, ok := split(id)
 	if !ok {
@@ -359,7 +392,8 @@ func (p *Provider) Apply(ctx context.Context, _ core.WriteContext, id core.ID, d
 	if t, ok := desired["ttl"].(int64); ok {
 		ttl = t
 	}
-	return p.rewrite(ctx, name, func(zf *zoneFile) error {
+	bump := desired[FieldSOASerial] != SerialKeep
+	return p.rewrite(ctx, name, bump, func(zf *zoneFile) error {
 		if len(vals) == 0 {
 			// 値を宣言しない（ttl だけ）：今の値を保つ。
 			o := zf.observe(name, typ)
@@ -382,13 +416,17 @@ func (p *Provider) Apply(ctx context.Context, _ core.WriteContext, id core.ID, d
 	})
 }
 
-// Delete は RRset を消し、SOA のシリアルを上げる。
+// Delete は RRset を消し、SOA のシリアルを上げる（宣言に soa_serial: keep が
+// あれば上げない）。
 func (p *Provider) Delete(ctx context.Context, _ core.WriteContext, id core.ID, _ core.Observation) error {
 	name, typ, ok := split(id)
 	if !ok {
 		return fmt.Errorf("id %q の形が違う", id.Name)
 	}
-	return p.rewrite(ctx, name, func(zf *zoneFile) error {
+	p.mu.Lock()
+	bump := !p.keep[id.Name]
+	p.mu.Unlock()
+	return p.rewrite(ctx, name, bump, func(zf *zoneFile) error {
 		zf.replace(name, typ, nil)
 		return nil
 	})
@@ -401,9 +439,9 @@ func rrLine(name string, ttl int64, typ, v string) string {
 	return fmt.Sprintf("%s\tIN\t%s\t%s", name, typ, v)
 }
 
-// rewrite はゾーンファイルを読み、edit で書き換え、シリアルを上げて書き、
+// rewrite はゾーンファイルを読み、edit で書き換え、bump ならシリアルを上げて書き、
 // 再読み込みのコマンドを走らせる。
-func (p *Provider) rewrite(ctx context.Context, name string, edit func(*zoneFile) error) error {
+func (p *Provider) rewrite(ctx context.Context, name string, bump bool, edit func(*zoneFile) error) error {
 	zone := zoneOf(p.zoneList(), name)
 	if zone == "" {
 		return fmt.Errorf("%s はどの Range のゾーンにも入らない", name)
@@ -418,8 +456,10 @@ func (p *Provider) rewrite(ctx context.Context, name string, edit func(*zoneFile
 	if err := edit(zf); err != nil {
 		return err
 	}
-	if err := zf.bumpSerial(p.Now()); err != nil {
-		return err
+	if bump {
+		if err := zf.bumpSerial(p.Now()); err != nil {
+			return err
+		}
 	}
 	if err := writeAtomic(path, []byte(zf.render())); err != nil {
 		return err

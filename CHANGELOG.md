@@ -4,6 +4,10 @@ Sakutei のリリースごとの変更点。`#nn` は Backlog の項目番号。
 
 ## 未リリース
 
+### 追加
+
+- **dnszone の `soa_serial: keep`**（#242）：record の field `soa_serial` に `bump`（既定。今までどおり、書き換えた Apply・Delete で SOA のシリアルを上げる）と `keep`（上げない。シリアルの採番を別のツールや人に任せるゾーン向け）を書けるようにした。観測せず Diff の対象にしない。知らない値は読み込みで断る。宣言の無いレコードを prune で消すときは上げる。`sakutei-migrate` は v2 の `soa_serial: keep`（provider の設定・`--zone-soa-serial keep`）を全部の dnszone の宣言の `soa_serial: keep` にする。設計書 §7.1 を実装に合わせ、§8.1 の表から外した。
+
 ### 削除
 
 - **v2 の実装（ルートのモジュール `github.com/tjst-t/sakutei/v2`）とその文書を消した。** ルートの `go.mod`・`cmd/`・`internal/`・`pkg/`・`tests/`・`examples/`・`templates/` と、v2 だけの文書（v2 系の設計書 `docs/architecture/`・`docs/DESIGN/`・provider ごとの説明 `docs/providers/`・運用の文書・`docs/web/`・`docs/examples/`・v2 の試用の手順）を消した。実装は `v3/`（`github.com/tjst-t/sakutei/v3`）と `v3/providers/`（`github.com/tjst-t/sakutei/v3/providers`）だけになった。v2 の intent は v3/providers の `sakutei-migrate` で変換できる。v2 の最後の版は v2.12.0。

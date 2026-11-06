@@ -1023,7 +1023,7 @@ provider の作者は、自分の provider と fake の相手（またはモッ�
 
 | v2 | 新しいモジュール | 移植の要点 | ユースケース |
 |---|---|---|---|
-| dnszone | `dnszone` | ゾーンの指定は Range の `args.zone` へ。SOA のシリアルを上げるのは Apply の中のまま。`soa_serial: keep` を Resource の field にするのは**未実装**（§8.1。いまはシリアルを必ず上げる） | E-B1・N-B11 |
+| dnszone | `dnszone` | ゾーンの指定は Range の `args.zone` へ。SOA のシリアルを上げるのは Apply の中のまま（管理するレコードを書き換えた Apply・Delete のときだけ。新しい値は今日の `YYYYMMDD00`（UTC）と今の値 + 1 の大きいほう、32 ビットの上限を超えるなら止める。シリアルは Diff の対象にしない）。v2 の provider の設定 `soa_serial: keep` は Resource の field `soa_serial`（`bump`（既定）・`keep`。観測せず Diff の対象にしない）にし、`keep` の宣言の Apply・Delete はシリアルを上げない。宣言の無いレコードを prune で消すときは上げる | E-B1・N-B11 |
 | nftables（file・live）＋ sakutei-nft-guard | `nftables`（専用ツールはパッケージ `nftguard` とバイナリ `sakutei-nft-guard`） | base chain の守りは `Transactor`（Prepare＝guard の check・arm（コピーとタイムアウトでの戻し）・apply、Commit＝disarm、Rollback＝guard の rollback）。live の base chain の宣言は、`apply.transaction` を書かなければ読み込み時にエラーにする。confirm の先は Resource の `confirm`（`phase`）。base chain の作成・policy の変更を破壊的な変更として数える `Classifier` は**未実装**（§8.1）。`host` と `tables` は Range へ | E-B2・E-B3・E-B4・N-B9 |
 | redfish-system | `redfish` の `system` | 電源の切り替え中は Converging。`power: "Off"` は GracefulShutdown だけを送る。強制の停止・再起動は `Invoker` の `force_off`・`force_restart`（どちらも破壊的） | E-A1・N-A1 |
 | redfish の boot_once・reset | `redfish` の `Invoker`（`system` の `boot_once`・`reset`） | `ErrNotSent` の判定をそのまま移す | E-A2・N-A2 |
@@ -1115,5 +1115,4 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
 | SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |
 | `sdk/fake` の遅さの注入 | §6.2 | 観測の並び・失敗・ineffective Apply だけ注入できる |
-| dnszone の `soa_serial: keep` | §7.1 | シリアルを必ず上げる |
 | 新規のモジュール `ledger`・`secret/generate`・`probe` | §7.1 | 無い。到達の確認は `check(<名前>)`（`cli.WithCheck`）か、ほかの provider の観測で書く |

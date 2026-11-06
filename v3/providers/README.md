@@ -46,7 +46,7 @@ v3 のコアの外に置くモジュールをまとめた Go モジュール `gi
 
 | パッケージ | 中身 |
 |---|---|
-| `dnszone` | DNS のゾーンファイルのレコード（type `record`、ID `<FQDN>/<型>`、field `value`・`values`・`ttl`）。ゾーンは Range の `args.zone`。SOA のシリアルは、ファイルを書き換えた Apply・Delete のときだけ上げる（E-B1・N-B11・E-I7） |
+| `dnszone` | DNS のゾーンファイルのレコード（type `record`、ID `<FQDN>/<型>`、field `value`・`values`・`ttl`・`soa_serial`）。ゾーンは Range の `args.zone`。SOA のシリアルは、ファイルを書き換えた Apply・Delete のときだけ上げる。`soa_serial: keep` の宣言では上げない（既定 `bump`。シリアルの採番を別のツールや人に任せるゾーン向け）（E-B1・N-B11・E-I7） |
 | `hostconf` | ホストのファイル（type `file`、ID `<host>:<絶対パス>`、field `content`・`mode`・`owner`・`group`）と systemd のユニット（type `unit`、ID `<host>:<ユニット名>`、field `content`・`enabled`・`active`・`restart_on`）。中身は sha256 だけを観測する（E-D5・E-E2・N-D7・N-E1・N-E6） |
 | `nftables` | nftables の chain（type `chain`、ID `<host>/<family>/<table>/<chain>`、field `rules`・`type`・`hook`・`priority`・`policy`）。ホストごとに file（ruleset のファイル）か live（カーネル）を選ぶ。live で root で走るのは専用ツールだけ。扱う table は Range の `args.host`・`args.tables`。live の two-phase Apply は `core.Transactor`（E-B2・E-B3・E-B4・N-B9） |
 | `nftguard`・`cmd/sakutei-nft-guard` | 専用ツール `sakutei-nft-guard`。v2 から移し、すぐに戻す `rollback` を足した。サブコマンドは `list`・`check`・`apply`・`arm`・`disarm`・`rollback`・`status` だけ。扱う table は、root だけが書けるツールの config ファイルに書く（E-E1・E-B3） |
@@ -148,6 +148,9 @@ resources:
   - type: dns/record
     id: www.example.com./A
     fields: {value: 192.0.2.10, ttl: 300}
+  - type: dns/record
+    id: mail.example.com./A
+    fields: {value: 192.0.2.25, soa_serial: keep}   # 書き換えても SOA のシリアルを上げない
   - type: fw/chain
     id: fw1/inet/filter/input
     fields:

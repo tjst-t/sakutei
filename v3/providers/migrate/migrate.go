@@ -48,8 +48,8 @@ type Input struct {
 	// ProviderConfig は v2 の --provider-config の中身（{"providers": {<名前>: {…}}}）
 	// のファイル。空なら指定なし。
 	ProviderConfig string
-	// Flags は v2 の起動時の引数のうち provider の設定になるもの（zone・ruleset・
-	// state・redfish-config・sqlmigrate-config）。ProviderConfig のほうが優先する（v2 と同じ）。
+	// Flags は v2 の起動時の引数のうち provider の設定になるもの（zone・zone-soa-serial・
+	// ruleset・state・redfish-config・sqlmigrate-config）。ProviderConfig のほうが優先する（v2 と同じ）。
 	Flags map[string]string
 	// OutDir は出力先（コピーした fake の state の置き場所を接続設定に書く）。
 	OutDir string

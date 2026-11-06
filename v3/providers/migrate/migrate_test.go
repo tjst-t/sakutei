@@ -79,6 +79,8 @@ func TestRefusesWhatHasNoHome(t *testing.T) {
 		"知らない最上位": {www + "network_policy: {}\n", nil, []string{"最上位の network_policy は書き直せない"}},
 		"scope だけで分かれていた ID": {"resources:\n  - {provider: dnszone, id: www.example.com./A, scope: {site: a}, fields: {value: 192.0.2.1}}\n  - {provider: dnszone, id: www.example.com./A, scope: {site: b}, fields: {value: 192.0.2.2}}\n", nil,
 			[]string{"dnszone/site=a/www.example.com./A と dnszone/site=b/www.example.com./A が同じ dns/record/www.example.com./A になる"}},
+		"知らない soa_serial": {www, func(in *Input) { in.Flags["zone-soa-serial"] = "never" },
+			[]string{"soa_serial never は bump か keep"}},
 		"ゾーンファイルの名前": {www, func(in *Input) { in.Flags["zone"] = "/srv/zones/db.example" },
 			[]string{"<zone_dir>/<zone>zone から読む"}},
 		"live の nftables": {"resources:\n  - {provider: nftables, id: inet/filter/a, fields: {rules: tcp dport 22 accept}}\n",
@@ -265,6 +267,38 @@ func TestPruneAndScopeMoveIntoIntent(t *testing.T) {
 	}
 	if out.IDs["dnszone/site=a/www.example.com./A"] != "dns/record/www.example.com./A" {
 		t.Fatalf("%v", out.IDs)
+	}
+}
+
+// v2 の soa_serial: keep（provider の設定・--zone-soa-serial）は、新しいコアでは
+// record の field なので全部の宣言に書く。bump（既定）は何も書かない。
+func TestSOASerialKeepBecomesField(t *testing.T) {
+	for _, tc := range []struct {
+		flags []string
+		want  any
+	}{{nil, nil}, {[]string{"zone-soa-serial", "bump"}, nil}, {[]string{"zone-soa-serial", "keep"}, "keep"}} {
+		out, err := Convert(input(work(t, www), tc.flags...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		n, _ := yaml.Parse([]byte(out.Intent["main.yaml"]))
+		d, diags := intent.Decode(intent.Document{Path: "main.yaml", Root: n})
+		if len(diags) > 0 || len(d.Resources) != 1 || d.Resources[0].Fields["soa_serial"] != tc.want {
+			t.Errorf("%v: %v\n%s", tc.flags, diags, out.Intent["main.yaml"])
+		}
+		if strings.Contains(out.Config, "soa_serial") {
+			t.Errorf("soa_serial が接続設定に残った:\n%s", out.Config)
+		}
+	}
+	// --provider-config の soa_serial も同じ。
+	w := work(t, www)
+	pc := filepath.Join(w, "providers.yaml")
+	os.WriteFile(pc, []byte("providers:\n  dnszone:\n    soa_serial: keep\n"), 0o644)
+	in := input(w)
+	in.ProviderConfig = pc
+	out, err := Convert(in)
+	if err != nil || !strings.Contains(out.Intent["main.yaml"], "soa_serial: keep") {
+		t.Fatalf("%v\n%s", err, out.Intent["main.yaml"])
 	}
 }
 

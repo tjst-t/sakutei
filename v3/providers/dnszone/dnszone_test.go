@@ -121,6 +121,78 @@ func TestApplyBumpsSerial(t *testing.T) {
 	}
 }
 
+// soa_serial: keep の record の Apply・Delete はシリアルを上げない。bump（既定）は
+// 上げる。soa_serial は観測しないので Diff に出ない（E-B1）。
+func TestSOASerialKeep(t *testing.T) {
+	p, path := provider(t, trialZone)
+	ctx := context.Background()
+	www, api, mx := rec("www.example.com./A"), rec("api.example.com./A"), rec("mx.example.com./A")
+	res := []core.Resource{
+		{ID: www, Fields: core.Fields{"value": "192.0.2.20", "soa_serial": "keep"}},
+		{ID: api, Ensure: core.EnsureAbsent, Fields: core.Fields{"soa_serial": "keep"}},
+		{ID: mx, Fields: core.Fields{"value": "192.0.2.25", "soa_serial": "bump"}},
+	}
+	if d := p.Validate(res, zoneRange); len(d) > 0 {
+		t.Fatal(d)
+	}
+	serial := func() int64 {
+		t.Helper()
+		s, err := dnszone.ParseSerial(path, "example.com.")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if err := p.Apply(ctx, core.WriteContext{}, www, res[0].Fields, observe(t, p, www)); err != nil {
+		t.Fatal(err)
+	}
+	if o := observe(t, p, www); o.Fields["value"] != "192.0.2.20" || serial() != 2026102101 {
+		t.Fatalf("keep: %+v シリアル %d", o, serial())
+	}
+	if _, ok := observe(t, p, www).Fields["soa_serial"]; ok {
+		t.Fatal("soa_serial を観測した")
+	}
+	if spec := p.Schema().Kinds[dnszone.Kind].Fields["soa_serial"]; spec.Match == nil || !spec.Match("keep", nil) {
+		t.Fatal("soa_serial が Diff の対象になる")
+	}
+	// keep の宣言の Delete も上げない。
+	if err := p.Apply(ctx, core.WriteContext{}, api, core.Fields{"value": "192.0.2.30", "soa_serial": "keep"}, observe(t, p, api)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Delete(ctx, core.WriteContext{}, api, observe(t, p, api)); err != nil {
+		t.Fatal(err)
+	}
+	if o := observe(t, p, api); o.Availability != core.Absent || serial() != 2026102101 {
+		t.Fatalf("keep の Delete: %+v シリアル %d", o, serial())
+	}
+	// bump と書いた record・書かない record は上げる。
+	if err := p.Apply(ctx, core.WriteContext{}, mx, res[2].Fields, observe(t, p, mx)); err != nil {
+		t.Fatal(err)
+	}
+	if s := serial(); s != 2026110500 {
+		t.Fatalf("bump: シリアル %d", s)
+	}
+	if err := p.Apply(ctx, core.WriteContext{}, www, core.Fields{"value": "192.0.2.21"}, observe(t, p, www)); err != nil {
+		t.Fatal(err)
+	}
+	if s := serial(); s != 2026110501 {
+		t.Fatalf("既定: シリアル %d", s)
+	}
+	// bump の宣言の Delete と、宣言の無い record（prune）の Delete は上げる。
+	if err := p.Delete(ctx, core.WriteContext{}, mx, observe(t, p, mx)); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Validate(nil, zoneRange); len(err) > 0 {
+		t.Fatal(err)
+	}
+	if err := p.Delete(ctx, core.WriteContext{}, www, observe(t, p, www)); err != nil {
+		t.Fatal(err)
+	}
+	if s := serial(); s != 2026110503 {
+		t.Fatalf("prune: シリアル %d", s)
+	}
+}
+
 // 括弧の複数行の SOA と、owner を省いた行（消した行の owner を書き足す）。
 func TestMultiLineAndBlankOwner(t *testing.T) {
 	p, path := provider(t, `$ORIGIN example.com.
@@ -176,6 +248,7 @@ func TestValidateRejects(t *testing.T) {
 		{core.Resource{ID: rec("x.other.org./A")}, "Range"},
 		{core.Resource{ID: rec("c.example.com./CNAME"), Fields: core.Fields{"value": "www"}}, `正規形 "www.example.com."`},
 		{core.Resource{ID: rec("c.example.com./A"), Fields: core.Fields{"value": "1.1.1.1", "values": []any{"1.1.1.1"}}}, "一緒に"},
+		{core.Resource{ID: rec("c.example.com./A"), Fields: core.Fields{"value": "192.0.2.1", "soa_serial": "never"}}, "bump か keep"},
 	}
 	for _, c := range cases {
 		d := p.Validate([]core.Resource{c.r}, zoneRange)

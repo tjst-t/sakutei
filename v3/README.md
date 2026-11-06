@@ -520,7 +520,7 @@ fake：Range に `scope`（`"k=v,…"`。現実のラベルがちょうどそれ
 
 - 読むもの：
   - v2 の intent のディレクトリ（直下の `.yaml`・`.yml`・`.json`）。
-  - provider の設定：`--provider-config` と、v2 の起動引数 `--zone`・`--ruleset`・`--state`・`--redfish-config`・`--sqlmigrate-config`・`--alloc-store`・`--audit-log`（同じ名前で受ける）。
+  - provider の設定：`--provider-config` と、v2 の起動引数 `--zone`・`--zone-soa-serial`・`--ruleset`・`--state`・`--redfish-config`・`--sqlmigrate-config`・`--alloc-store`・`--audit-log`（同じ名前で受ける）。
 - `--out` に書くもの：新しい intent（`intent/`）・接続設定（`config.yaml`）・v2 の ID と新しい ID の対応（`migrate-ids.json`）。
 - 書き直せないものは黙って落とさない。全部を挙げてエラーにし（終了コード 2）、何も書かない。
 - 捨てても意味の変わらないもの（observe_tier・Sync Mode の scope・verify: invariant）は `note:` で通知する。
@@ -557,6 +557,7 @@ Policy：
 
 field：
 
+- dnszone の `soa_serial: keep`（v2 の provider の設定・`--zone-soa-serial keep`）は、全部の dnszone の宣言の field `soa_serial: keep` にする。`bump`・`keep` 以外の値はエラーにする。
 - v2 の field は文字列なので、数の字句は Schema の型に合わせて整数にする（dnszone の `ttl`・sqlmigrate の `version`・nftables の `priority`）。
 - nftables の `rules` は ` ; ` で区切ってリストにする。
 - template-file の `var.<名前>` は `vars` にする。

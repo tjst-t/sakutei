@@ -131,6 +131,7 @@ func (c *conv) loadSettings() error {
 		}
 	}
 	flag("dnszone", "zone", "zone")
+	flag("dnszone", "soa_serial", "zone-soa-serial")
 	flag("nftables", "ruleset", "ruleset")
 	flag("nftables", "target", "ruleset-target")
 	flag("fake", "state", "state")
@@ -283,7 +284,22 @@ func dnsRecord(c *conv, r *v2res, keys []string, f map[string]*yaml.Node) bool {
 			c.refuse("%s: dnszone の field %s は書き直せない", r.v2id, k)
 		}
 	}
+	// v2 の soa_serial: keep は provider の設定（全部のレコードに効く）。新しいコアでは
+	// record の field なので、全部の宣言に書く。
+	if c.dnsSOASerial() == "keep" {
+		out.Set("soa_serial", "keep")
+	}
 	return true
+}
+
+// dnsSOASerial は v2 の soa_serial（--zone-soa-serial）。空は既定の bump。
+func (c *conv) dnsSOASerial() string {
+	v, ok := c.settings["dnszone"]["soa_serial"]
+	if !ok {
+		return ""
+	}
+	s, _ := v.(string)
+	return s
 }
 
 // dnsZone は v2 のゾーンファイルのパスから、新しいコアの zone_dir とゾーンの名前を
@@ -304,6 +320,9 @@ func (c *conv) dnsZone() (dir, zone string, ok bool) {
 }
 
 func dnsSettings(c *conv, inst *instance) *obj {
+	if v, ok := c.settings["dnszone"]["soa_serial"]; ok && v != "" && v != "bump" && v != "keep" {
+		c.refuse("dnszone: soa_serial %v は bump か keep（v2 の --zone-soa-serial）", v)
+	}
 	dir, _, ok := c.dnsZone()
 	if !ok {
 		return newObj()
