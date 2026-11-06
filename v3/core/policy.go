@@ -48,6 +48,23 @@ type Policy struct {
 	Origin Origin
 }
 
+// PolicySet は daemon ごとに使う Policy の組（intent の policy_sets:、起動フラグ
+// --policy-set、§3.6）。組を選んだ daemon は policies: の全部でなく、組の Policy
+// だけで判定する（E-M5・N-M7・E-S5・E-J11）。
+type PolicySet struct {
+	Name    string
+	Members []PolicySetMember // 書いた順
+	Origin  Origin
+}
+
+// PolicySetMember は組の 1 つ。policies: の Policy の名前（Ref）か、その組だけで
+// 使う Policy（Policy）のどちらか。
+type PolicySetMember struct {
+	Ref    string
+	Policy *Policy
+	Origin Origin
+}
+
 // Approval は承認の要件（§3.6・§3.7）。Policy と Procedure の gate で同じ型
 // （E-L2・N-L2・E-A5・E-J8）。
 type Approval struct {

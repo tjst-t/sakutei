@@ -511,3 +511,36 @@ func TestPlanDecidesLikeReconcile(t *testing.T) {
 		}
 	}
 }
+
+// Record は 1 つの Policy の組の daemon だけが進める（§3.9、E-M5・N-M7）。初めての
+// cycle が Record をその組のものにし、別の組の cycle は何も書かずにエラーで終える。
+// 起動の確かめより後に、2 つの daemon が同時に空の Record を使い始めても、ロックの
+// 中の確かめで片方だけが進める。
+func TestRunRefusesRecordOfOtherPolicySet(t *testing.T) {
+	h := newHarness(t)
+	h.in.Resources = []core.Resource{decl("a", "1")}
+	h.in.PolicySet = "observer"
+	h.in.Policies = []core.Policy{{Name: "all-report", Select: core.Selector{All: true}, Mode: core.ModeReport}}
+	h.run()
+	if len(h.p.Writes()) != 0 {
+		t.Fatalf("観測だけの組が書いた: %+v", h.p.Writes())
+	}
+	marks, _ := h.rec.Marks()
+
+	h.in.PolicySet, h.in.Policies = "advance", nil
+	if _, err := cycle.Run(context.Background(), h.in); err == nil || !strings.Contains(err.Error(), `組 "observer" の daemon が使っている`) {
+		t.Fatalf("別の組の cycle: %v", err)
+	}
+	if after, _ := h.rec.Marks(); len(h.p.Writes()) != 0 || !reflect.DeepEqual(after, marks) {
+		t.Fatalf("別の組の cycle が書いた: %+v %+v", h.p.Writes(), after)
+	}
+	// ロックを持てない cycle も、別の組の Record なら進めない cycle にもしない。
+	release, held, err := h.rec.Lock()
+	if err != nil || !held {
+		t.Fatal(held, err)
+	}
+	defer release()
+	if _, err := cycle.Run(context.Background(), h.in); err == nil {
+		t.Fatal("ロックの外の別の組の cycle がエラーにならない")
+	}
+}

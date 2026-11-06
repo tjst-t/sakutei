@@ -53,6 +53,7 @@ type Output struct {
 	Resources   []core.Resource
 	Ranges      []core.Range
 	Policies    []core.Policy
+	PolicySets  []core.PolicySet // daemon ごとに使う Policy の組（§3.6）
 	Procedures  []core.Procedure
 	Cycles      []core.CycleSettings // intent の cycle:。2 つ以上は読み込み時にエラーにする
 	Pools       []core.Pool          // 採番のプール（N-B13）
@@ -68,6 +69,7 @@ func (o *Output) add(x Output) {
 	o.Resources = append(o.Resources, x.Resources...)
 	o.Ranges = append(o.Ranges, x.Ranges...)
 	o.Policies = append(o.Policies, x.Policies...)
+	o.PolicySets = append(o.PolicySets, x.PolicySets...)
 	o.Procedures = append(o.Procedures, x.Procedures...)
 	o.Cycles = append(o.Cycles, x.Cycles...)
 	o.Pools = append(o.Pools, x.Pools...)
@@ -122,6 +124,7 @@ func (p Passthrough) Expand(_ context.Context, in Input) (Output, error) {
 		out.Resources = append(out.Resources, d.Resources...)
 		out.Ranges = append(out.Ranges, d.Ranges...)
 		out.Policies = append(out.Policies, d.Policies...)
+		out.PolicySets = append(out.PolicySets, d.PolicySets...)
 		out.Procedures = append(out.Procedures, d.Procedures...)
 		if d.Cycle != nil {
 			out.Cycles = append(out.Cycles, *d.Cycle)

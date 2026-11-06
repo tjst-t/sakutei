@@ -65,6 +65,9 @@ type Options struct {
 	// Checks は Condition の check(名前) で使う check（E-B9）。登録していない名前は
 	// 読み込み時にエラーにする。
 	Checks map[string]core.CheckFunc
+	// PolicySet は使う Policy の組（--policy-set、§3.6）。空なら policies: の全部。
+	// intent の policy_sets: に無い名前は reject する（E-S5）。
+	PolicySet string
 }
 
 // Loaded は読み込みと検証を通った結果。Resources の Fields は Schema の正規形。
@@ -74,6 +77,9 @@ type Loaded struct {
 	Resources []core.Resource
 	Ranges    []core.Range
 	Policies  []core.Policy
+	// PolicySet は使っている Policy の組（空なら policies: の全部、§3.6）。Policies は
+	// その組の Policy だけ。
+	PolicySet string
 	// Procedures は一回きりの Procedure（§3.7）。
 	Procedures []core.Procedure
 	Cycle      core.CycleSettings   // 書かなければ既定の間隔
@@ -170,6 +176,10 @@ func Load(ctx context.Context, opt Options) (*Loaded, error) {
 			warns = append(warns, d)
 		}
 	}
+	policies, d := SelectPolicySet(out, opt.PolicySet)
+	if d != nil {
+		rejects = append(rejects, *d)
+	}
 	if len(rejects) > 0 {
 		return nil, &core.RejectError{Diagnostics: rejects}
 	}
@@ -177,8 +187,8 @@ func Load(ctx context.Context, opt Options) (*Loaded, error) {
 	if len(out.Cycles) > 0 {
 		cyc = out.Cycles[0]
 	}
-	return &Loaded{Config: cfg, Providers: providers, Resources: res, Ranges: out.Ranges, Policies: out.Policies,
-		Procedures: out.Procedures, Cycle: cyc, Sinks: sinks, AuditSinks: auditSinks, Checks: opt.Checks, Warnings: warns,
+	return &Loaded{Config: cfg, Providers: providers, Resources: res, Ranges: out.Ranges, Policies: policies,
+		PolicySet: opt.PolicySet, Procedures: out.Procedures, Cycle: cyc, Sinks: sinks, AuditSinks: auditSinks, Checks: opt.Checks, Warnings: warns,
 		Unknown: unknown, Incomplete: incomplete, Secrets: backends, IntentDir: opt.IntentDir, Allocs: aplan.Writes,
 		InputCounts: counts}, nil
 }
@@ -399,7 +409,8 @@ func Validate(out expand.Output, providers map[string]core.Provider, checks map[
 	diags = append(diags, checkCycles(res)...)
 	diags = append(diags, checkGroups(res)...)
 	diags = append(diags, checkRanges(res, out.Ranges, providers)...)
-	diags = append(diags, checkPolicies(out.Policies, providers)...)
+	diags = append(diags, checkPolicies(policiesOf(out), providers)...)
+	diags = append(diags, checkPolicySets(out.PolicySets, out.Policies)...)
 	diags = append(diags, checkProcedures(out.Procedures, res, providers, checks)...)
 	// cycle: は intent に 1 か所だけ（E-M3：どちらが効くかを迷わせない）。
 	for _, c := range out.Cycles[min(len(out.Cycles), 1):] {
@@ -427,6 +438,91 @@ func checkPolicies(ps []core.Policy, providers map[string]core.Provider) []core.
 		}
 	}
 	return diags
+}
+
+// policiesOf は policies: の Policy と、組の中にその場で書いた Policy（名前と
+// select を同じ決まりで確かめる。組をまたいでも名前は 1 つ：同じ名前の Policy が
+// 組によって違う中身を持たない。plan・audit・承認の依頼は Policy の名前で引く）。
+func policiesOf(out expand.Output) []core.Policy {
+	ps := append([]core.Policy(nil), out.Policies...)
+	for _, s := range out.PolicySets {
+		for _, m := range s.Members {
+			if m.Policy != nil {
+				ps = append(ps, *m.Policy)
+			}
+		}
+	}
+	return ps
+}
+
+// checkPolicySets は Policy の組を検証する：同じ名前の組・policies: に無い名前・
+// 1 つの組に同じ Policy が 2 回（E-M3・E-S5）。
+func checkPolicySets(sets []core.PolicySet, ps []core.Policy) []core.Diagnostic {
+	var diags []core.Diagnostic
+	declared := make(map[string]bool, len(ps))
+	for _, p := range ps {
+		declared[p.Name] = true
+	}
+	seen := map[string]core.Origin{}
+	for _, s := range sets {
+		target := "policy set " + s.Name
+		if first, dup := seen[s.Name]; dup {
+			diags = append(diags, reject(s.Origin, target, "同じ名前の組が 2 つある（先は %s）", first))
+			continue
+		}
+		seen[s.Name] = s.Origin
+		in := map[string]bool{}
+		for _, m := range s.Members {
+			name := m.Ref
+			if m.Policy != nil {
+				name = m.Policy.Name
+			} else if !declared[name] {
+				diags = append(diags, reject(m.Origin, target, "policies: に Policy %q が無い", name))
+				continue
+			}
+			if in[name] {
+				diags = append(diags, reject(m.Origin, target, "Policy %q が 2 回書かれている", name))
+			}
+			in[name] = true
+		}
+	}
+	return diags
+}
+
+// SelectPolicySet は組 name の Policy を返す（§3.6、E-M5・E-S5）。name が空なら
+// policies: の全部（組の中にその場で書いた Policy は使わない）。intent に無い組は
+// reject の診断を返す。
+func SelectPolicySet(out expand.Output, name string) ([]core.Policy, *core.Diagnostic) {
+	if name == "" {
+		return out.Policies, nil
+	}
+	byName := make(map[string]core.Policy, len(out.Policies))
+	for _, p := range out.Policies {
+		byName[p.Name] = p
+	}
+	var names []string
+	for _, s := range out.PolicySets {
+		names = append(names, s.Name)
+		if s.Name != name {
+			continue
+		}
+		ps := make([]core.Policy, 0, len(s.Members))
+		for _, m := range s.Members {
+			if m.Policy != nil {
+				ps = append(ps, *m.Policy)
+			} else {
+				ps = append(ps, byName[m.Ref])
+			}
+		}
+		return ps, nil
+	}
+	sort.Strings(names)
+	known := "intent に policy_sets: が無い"
+	if len(names) > 0 {
+		known = "ある組: " + strings.Join(names, ", ")
+	}
+	d := reject(core.Origin{}, "--policy-set", "組 %q は intent の policy_sets: に無い（%s）", name, known)
+	return nil, &d
 }
 
 // kindOf は ID の provider と type を引く。無ければ reject の理由を返す

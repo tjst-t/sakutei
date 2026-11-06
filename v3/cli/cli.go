@@ -53,9 +53,9 @@ const (
 )
 
 const usage = `使い方:
-  sakutei           --intent <dir> --config <file> --record <dir> [--json]   # daemon
-  sakutei plan      --intent <dir> --config <file> [--record <dir>] [--json]
-  sakutei reconcile --intent <dir> --config <file> --record <dir> [--once] [--json]
+  sakutei           --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]   # daemon
+  sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--json]
+  sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--json]
   sakutei status    --intent <dir> --config <file> --record <dir> [--json]
   sakutei wake      --record <dir>
   sakutei audit verify --record <dir>
@@ -201,9 +201,9 @@ func Run(ctx context.Context, args []string, stdout, stderr io.Writer, opts ...O
 }
 
 type common struct {
-	fs                          *flag.FlagSet
-	intentDir, configFile, recd *string
-	asJSON                      *bool
+	fs                                     *flag.FlagSet
+	intentDir, configFile, recd, policySet *string
+	asJSON                                 *bool
 }
 
 func newFlags(name string, stderr io.Writer) common {
@@ -214,6 +214,7 @@ func newFlags(name string, stderr io.Writer) common {
 		intentDir:  fs.String("intent", "", "intent のディレクトリ"),
 		configFile: fs.String("config", "", "接続設定（config ファイル）"),
 		recd:       fs.String("record", "", "Record のディレクトリ"),
+		policySet:  fs.String("policy-set", "", "使う Policy の組（intent の policy_sets:。省くと policies: の全部）"),
 		asJSON:     fs.Bool("json", false, "JSON で出力する"),
 	}
 }
@@ -239,7 +240,7 @@ func (c common) parse(name string, args []string, stderr io.Writer, needRecord b
 
 func (c common) loadOptions(o *options) load.Options {
 	return load.Options{IntentDir: *c.intentDir, ConfigFile: *c.configFile, Modules: o.modules, Sinks: o.sinks, Checks: o.checks,
-		Expanders: o.expanders, Secrets: o.secrets, Allocator: o.allocator, RecordDir: *c.recd}
+		Expanders: o.expanders, Secrets: o.secrets, Allocator: o.allocator, RecordDir: *c.recd, PolicySet: *c.policySet}
 }
 
 func loadIntent(ctx context.Context, name string, c common, stderr io.Writer, o *options) (*load.Loaded, int, error) {
@@ -375,6 +376,9 @@ func runReconcile(ctx context.Context, args []string, stdout, stderr io.Writer, 
 		return daemonMain(ctx, "reconcile", c, stdout, stderr, o)
 	}
 	rec, err := record.Open(*c.recd)
+	if err == nil {
+		err = record.CheckPolicySet(rec.Dir(), *c.policySet)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sakutei reconcile: %v\n", err)
 		return ExitError

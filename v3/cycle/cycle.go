@@ -45,6 +45,9 @@ type Input struct {
 	Resources []core.Resource
 	Ranges    []core.Range
 	Policies  []core.Policy
+	// PolicySet は Policies を選んだ組（--policy-set、§3.6）。空なら policies: の全部。
+	// Record はこの組の daemon だけが進める（E-M5・N-M7）。
+	PolicySet string
 	Providers map[string]core.Provider
 	Record    *record.Record
 	Clock     core.Clock // nil なら計算機の時計（E-R4）
@@ -132,8 +135,9 @@ const (
 	ReobserveTime   = 2 * time.Minute
 )
 
-// Run は 1 cycle 回す。error を返すのはロックを試すこともできないときだけ。ほかの
-// エラー（Record・監査に書けない）は Result.Errors に入れる。
+// Run は 1 cycle 回す。error を返すのは、ロックを試すこともできないときと、Record が
+// 別の Policy の組の daemon のものなとき（何もしない）だけ。ほかのエラー（Record・
+// 監査に書けない）は Result.Errors に入れる。
 func Run(ctx context.Context, in Input) (plan.Result, error) {
 	clock := in.Clock
 	if clock == nil {
@@ -151,6 +155,17 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 		return plan.Result{}, fmt.Errorf("Record のロック: %w", err)
 	}
 	defer release()
+	// Record は 1 つの Policy の組の daemon だけが使う。別の組の daemon と通知の状態・
+	// marks を書き合わない（§3.9、E-M5・N-M7）。ロックを持てば、初めての Record を
+	// この組のものにする。
+	if held {
+		err = in.Record.ClaimPolicySet(in.PolicySet)
+	} else {
+		err = record.CheckPolicySet(in.Record.Dir(), in.PolicySet)
+	}
+	if err != nil {
+		return plan.Result{}, err
+	}
 	if !held {
 		marks, _ := record.ReadMarks(in.Record.Dir())
 		r := Plan(ctx, in, in.Record.Dir(), marks, "ほかの処理が Record のロックを持つ")
@@ -873,7 +888,7 @@ func FromLoaded(loaded *load.Loaded, rec *record.Record, clock core.Clock) Input
 	if len(loaded.Secrets) > 0 {
 		secrets = loaded.Secrets
 	}
-	return Input{Resources: loaded.Resources, Ranges: loaded.Ranges, Policies: loaded.Policies,
+	return Input{Resources: loaded.Resources, Ranges: loaded.Ranges, Policies: loaded.Policies, PolicySet: loaded.PolicySet,
 		Providers: loaded.Providers, Record: rec, Clock: clock, Sinks: loaded.Sinks, AuditSinks: loaded.AuditSinks, StuckAfter: loaded.Cycle.StuckAfter,
 		Checks: loaded.Checks, Procedures: loaded.Procedures, Unknown: loaded.Unknown, Incomplete: loaded.Incomplete,
 		Secrets: secrets, IntentDir: loaded.IntentDir, Allocs: loaded.Allocs, InputCounts: loaded.InputCounts}

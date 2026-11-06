@@ -34,7 +34,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `procedure` | Procedure を開始し、1 step ずつ進め、halt し、観測で完了させる（`Run`）。plan では何も書かずに次の step を出す |
 | `condition` | 観測についての三値の式を読み（`Parse`）、評価し（`Eval`）、Schema と突き合わせる（`Lint`） |
 | `graph` | `depends_on` と `when` から宣言の依存（上流・下流・quantifier の選択・循環）を作る |
-| `intent` | intent のディレクトリ（`*.yaml`・`*.yml`・`*.json`）を読む。最上位の `resources:`・`ranges:`・`policies:`・`procedures:`・`cycle:`・`pools:`・`allocations:`・`expand:`・`inputs:` を Resource・Range・Policy・Procedure・cycle の設定などにする |
+| `intent` | intent のディレクトリ（`*.yaml`・`*.yml`・`*.json`）を読む。最上位の `resources:`・`ranges:`・`policies:`・`policy_sets:`・`procedures:`・`cycle:`・`pools:`・`allocations:`・`expand:`・`inputs:` を Resource・Range・Policy・Procedure・cycle の設定・Policy の組などにする |
 | `config` | 接続設定（config ファイル）：`providers.<名前>.module`・`settings`、`sinks.<名前>.module`・`settings`・`streams`、`secret_backends.<名前>.module`、`expanders.<名前>.exec`、`inputs.<名前>.file`、`listen.read`。Range・exclusion・Policy は書けない（不変条件 24） |
 | `expand` | Expand の interface（`Expander`・`Input`・`Output`）、intent をそのまま読む `Passthrough`、`expand:` の順に呼ぶ `Run`、外部コマンドの Expand `Exec` |
 | `expand/expandtest` | Expand の golden テスト（`Golden`：2 回呼んで出力が同じことと `golden.json` との一致を確かめる、N-P5） |
@@ -73,6 +73,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 |---|---|
 | `LOCK` | flock |
 | `format` | Record の形式 |
+| `policy_set.json` | この Record を進める Policy の組（`--policy-set`。なしも 1 つの組と数える）。最初の cycle が書く |
 | `marks.json` | marks：Range ごとの件数・budget の window・ineffective Apply の回数・外部入力の件数（`input_counts`）・allow の使用数（`lanes`）・provider のバージョン（`provider_versions`） |
 | `audit/` | audit（各行が前の行のハッシュを持つハッシュチェーン） |
 | `events/` | `state.json`（今 firing の一覧）・`outbox/`・`cursors/`（sink ごとの位置。audit の位置は `cursors/audit/`） |
@@ -89,10 +90,10 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 `cmd/sakutei` は fake provider だけを組み込んだ CLI。実の provider を全部組み込んだ CLI は `providers/cmd/sakutei`。
 
 ```console
-$ cd v3 && go run ./cmd/sakutei           --intent <dir> --config <file> --record <dir> [--json]
+$ cd v3 && go run ./cmd/sakutei           --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--json]
 $ cd v3 && go run ./cmd/sakutei wake      --record <dir>
-$ cd v3 && go run ./cmd/sakutei plan      --intent <dir> --config <file> [--record <dir>] [--json]
-$ cd v3 && go run ./cmd/sakutei reconcile --intent <dir> --config <file> --record <dir> [--once] [--json]
+$ cd v3 && go run ./cmd/sakutei plan      --intent <dir> --config <file> [--record <dir>] [--policy-set <name>] [--json]
+$ cd v3 && go run ./cmd/sakutei reconcile --intent <dir> --config <file> --record <dir> [--policy-set <name>] [--once] [--json]
 $ cd v3 && go run ./cmd/sakutei status    --intent <dir> --config <file> --record <dir> [--json]
 $ cd v3 && go run ./cmd/sakutei audit verify --record <dir>
 $ cd v3 && go run ./cmd/sakutei approve   <request-id> --record <dir> --as <名前> [--comment …]
@@ -149,7 +150,7 @@ $ cd v3 && go run ./cmd/sakutei alloc release <pool> <value> --intent <dir> --re
 - 当てはまる Policy のうち 1 つでも `mode: report` なら、通知するだけ。
 - budget（`per_cycle`・`destructive_per_cycle`・`destructive_per_window` と `window`）は Policy ごとに数える。1 つでも超えれば cycle 全体を halt する（不変条件 20）。
 - window の使用量は発射の前に Record に書く。書けなければ Apply しない。refuse された削除は数えない。
-- Policy の `windows`・`allow` は Stage 9 で入った（下の「Stage 9 の決まり」）。承認と temporary Policy は Stage 5。`policy_sets` はまだ無い。
+- Policy の `windows`・`allow` は Stage 9 で入った（下の「Stage 9 の決まり」）。承認と temporary Policy は Stage 5。`policy_sets` は下の「Policy の組」。
 
 ## Stage 3 の決まり
 
@@ -672,6 +673,30 @@ provider の `Schema().Version`（比べ方・正規形が変われば上げる�
 - `plan` は待っている要求を次の cycle と同じように効かせて出す（要求は消さない）。
 
 plan と reconcile の結果（JSON の `versions`、文の「provider … のバージョン」）に、受け入れていなかった provider の扱い（`accepted`・`auto`・`pending`・`waiting`）を出す。
+
+## Policy の組（`policy_sets` と `--policy-set`）
+
+同じ intent で、観測だけの daemon と進める daemon を並べる（§3.6、E-M5・N-M7・E-S5・E-J11）。intent の最上位に、組の名前 → その組で使う Policy の並びを書く。並びには `policies:` の Policy の名前か、その組だけで使う Policy をその場で書く。
+
+```yaml
+policies:
+  - {name: default, select: {all: true}, budget: {per_cycle: 20}}
+  - {name: legacy, select: {labels: {site: legacy}}, mode: report}
+policy_sets:
+  observer: [default, legacy, {name: all-report, select: {all: true}, mode: report}]
+  advance: [default, legacy]
+```
+
+```console
+$ sakutei --intent intent --config config.yaml --record /var/lib/sakutei/observer --policy-set observer
+$ sakutei --intent intent --config config.yaml --record /var/lib/sakutei/advance  --policy-set advance
+```
+
+- daemon・`reconcile`・`plan` が `--policy-set <name>` を取る。組を選べば、その組の Policy だけで判定する（Procedure を進めるかも同じ）。選ばなければ `policies:` の全部で、組の中にその場で書いた Policy は使わない。
+- 宣言に無い組の名前は、読み込み時にエラーにする（終了コード 2。`--policy-set: 組 "…" は intent の policy_sets: に無い（ある組: …）`）。`policies:` に無い名前を並べた組・中身の無い組・1 つの組に同じ Policy を 2 回も reject する。Policy の名前は `policies:` と全部の組を通して 1 つ。
+- Record は組ごとに分ける。最初の cycle が Record の `policy_set.json` に組の名前を書き、別の組の daemon・`reconcile` はその Record では何もせずに終える（終了コード 1。daemon の 2 つ目以降の cycle は、その cycle をエラーにする）。同じ組の daemon どうしは、今までどおりロックを取った 1 つだけが進める。`plan` は書かないので、どの Record も読める。組を変えるときは、その Record を使う daemon を止めて `policy_set.json` を消す。
+- 一時的な Policy（`freeze`）と承認は、効かせたい組の Record に書く（`--record` でその組の Record を指す）。
+- 組どうしで進める範囲が重ならないように書くのは人で、コアは確かめない。観測だけの組には、上の `all-report` のように全部を report にする Policy を入れる。
 
 ## テスト
 

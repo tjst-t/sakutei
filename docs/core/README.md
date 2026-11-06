@@ -26,7 +26,7 @@
   - Expand（intent から Resource を作る純粋な変換）
   - Record と Events（cycle をまたぐ記録と、外への通知）
 - **コアの外に出すもの。** provider 全部、Expand の実装（network policy の変換・compatibility table など）、通知の sink（Alertmanager・syslog・OTLP・metrics）、import と同期のツール、承認の HTTP ツール。コアはこれらの interface だけを持つ。provider 固有の起動フラグは持たない。
-- **設定の置き場所は 2 つ。** intent（何を・Range・方針）と、接続設定（config ファイル）1 つ（接続先・credential・listen）。起動フラグは 6 つ（うち `--policy-set` は未実装、§5.5）。
+- **設定の置き場所は 2 つ。** intent（何を・Range・方針）と、接続設定（config ファイル）1 つ（接続先・credential・listen）。起動フラグは 6 つ（§5.5）。
 - **やめるもの。** シャードと claim、fencing、git のミラー、DR モード、影響範囲だけの早い収束、BulkObserve の専用 interface、原因タグ A〜E、運用プロファイルの型、採番の外部権威と予約、runtime の役と締め緩めの規則、Procedure の定期起動。どれも「戻す目安」と「戻すときの最小の interface」を §1.4 に残す。
 - **規則。** §3 に載せる項目には、必ずそれを要求するユースケースの ID を付ける。ID を付けられない項目は入れない。機能がまた増えすぎるのを止めるための規則で、今後の改訂でも守る。
 
@@ -414,7 +414,7 @@ policies:
     approval: {quorum: {n: 2, of: [alice, bob]}, separation: true, cooling_off: 1h}
     applicant: carol
     reason: "ラック 3 の reimage"
-policy_sets:                          # daemon ごとに使う Policy の組（--policy-set）。未実装
+policy_sets:                          # daemon ごとに使う Policy の組（--policy-set）
   observer: [default, legacy, {name: all-report, select: {all: true}, mode: report}]
 ```
 
@@ -454,7 +454,7 @@ type Policy struct {
 | `allow` | 大量の正当な作業のための、通常の budget とは別の枠。budget の免除ではない（max_count で数えて止まる）。決まりは次のとおり：<br>・allow の Policy は、該当する変更を縛らない。window の中で承認がそろい、cooling-off が過ぎたときだけ開く。<br>・開いた allow に入れた変更は、通常の budget に数えない。通常の budget を超えても halt しない（halt するのは宣言の外の想定外の大量変更）。宣言の外は通常の budget で数える。<br>・枠は実行の直前に使い（Record の marks の `lanes`）、失敗しても戻さない。<br>・`reimage` は、同じ type・同じラベルの削除と作成の対を 1 と数える。<br>・承認は Policy ごとに 1 つの依頼（変更ごとではない）。`approval.cooling_off` は宣言を初めて見た時刻から数える。`quorum` を書かず `cooling_off` だけなら、承認者を置かない allow。<br>・`select: {all: true}` は reject する | E-J2・E-A9・N-J2・N-A12・N-E9 |
 | `until`・`reason`・`by` | 一時的な Policy。期限で消える。読めなければ止める側に寄せる | E-J4・N-Q1・E-R2・N-R1 |
 | 合わせ方 | 複数が該当すれば、最も厳しいものが勝つ（report は apply より、承認ありは無しより、小さい budget は大きい budget より） | E-J5・E-S1 |
-| `policy_sets` と `--policy-set` | 同じ intent で、観測だけの daemon と進める daemon を並べる。宣言に無い名前は reject する。**未実装**（§8.1） | E-M5・N-M7・E-S5・E-J11 |
+| `policy_sets` と `--policy-set` | 同じ intent で、観測だけの daemon と進める daemon を並べる。決まりは次のとおり：<br>・組は、組の名前 → その組で使う Policy の並び。並びには `policies:` の Policy の名前か、その組だけで使う Policy をその場で書く。<br>・`--policy-set` で組を選んだ daemon（plan・reconcile も）は、組の Policy だけで判定する。選ばなければ `policies:` の全部（組の中にその場で書いた Policy は使わない）。<br>・宣言に無い名前は reject する（終了コード 2）。`policies:` に無い名前を並べた組・中身の無い組も reject する。Policy の名前は `policies:` と全部の組を通して 1 つ（同じ名前の Policy が組によって違う中身を持たない。plan・audit・承認の依頼は Policy の名前で引く）。<br>・Record は組ごとに分ける（§3.9）。<br>・一時的な Policy と承認は、効かせたい組の Record に書く。<br>・組どうしで進める範囲が重ならないように書くのは人。コアは確かめない（同じ Resource を 2 つの組が apply にすれば、どちらの daemon も書く） | E-M5・N-M7・E-S5・E-J11 |
 | `observe_every` | 遅い装置の観測を間引く（任意。初回・未収束・desired が変わった cycle は必ず観測）。**未実装**（§8.1） | E-N2 |
 | `cycle.interval`・`stuck_after` | cycle の間隔と、続いた状態を stuck に上げる cycle 数 | E-J11・E-H1 |
 | provider のバージョンでの停止 | バージョンが変わった provider の操作（Procedure の起動と書く step を含む）は、その cycle を report にする。その cycle に差分が出なければ新しいバージョンを受け入れ、出たら halt して `sakutei accept-version <provider>` まで report。差分が出なくても観測できないもの（Unknown・Converging・List が不完全な Range）があれば、受け入れずに次の cycle を待つ。受け入れたバージョンと待っているバージョンは Record の marks（`provider_versions`）に置き、受け入れは audit に残す。marks に無い provider（初めての cycle・Record を失った）も受け入れていないものとして扱う | E-J12・N-S1・N-P3 |
@@ -663,6 +663,7 @@ type Allocator interface {
 | health | 最後の cycle の時刻・続いた誤りの数・最後の誤り | E-K11・N-H4 |
 | 置き場は 1 つ | v2 の状態ファイル 9 種を、1 つのディレクトリにまとめる | E-S2・N-S5 |
 | ロック | 進める daemon は 1 つ。取れない daemon は進めない cycle を回す | E-M5・N-M7・N-S3 |
+| 組ごとの Record | Record は、初めて進めた daemon の Policy の組（`--policy-set` なしも 1 つの組と数える）を `policy_set.json` に覚える。別の組の daemon・reconcile は、その Record では何もせずに終える（終了コード 1。2 つが同時に空の Record で始めても、ロックの中で確かめる）。観測だけの組と進める組が、通知の状態・marks を書き合わないため。同じ組の daemon どうしはロックで 1 つだけが進める。plan は書かないので、どの Record も読める。組を変えるときは、その Record を使う daemon を止めて `policy_set.json` を消す | E-M5・N-M7・E-S5 |
 | Events の sink | Alertmanager・webhook・syslog・OTLP・metrics は外のモジュール | E-H2・E-H3・N-H3・N-H5・E-T3・N-J6 |
 | read-only HTTP API | 状態を機械で読む。遅い読み手で cycle を止めない | E-H5・E-L4・N-L4・N-L6 |
 | wake | 次の cycle を今すぐ始める | E-N5・E-M6 |
@@ -763,6 +764,7 @@ type AuditSink interface { // 任意：streams: [audit] で audit のハッシ�
 record/
 ├── LOCK                         # flock。進める daemon（または one-shot 実行）が持つ
 ├── format                       # Record の形のバージョン。知らないバージョンなら読まずに止める
+├── policy_set.json              # この Record を進める Policy の組（§3.9）。最初の cycle が書く
 ├── wake                         # sakutei wake が書く。daemon が見て次の cycle を始める
 ├── runs/<procedure>/<target>.json   # cycle だけが書く。完了・取り消しの Procedure は消す（履歴は audit）
 ├── approvals/<request-id>/
@@ -901,7 +903,7 @@ $ sakutei audit verify
 | `--intent <dir>` | intent のディレクトリ |
 | `--config <file>` | 接続設定（config ファイル） |
 | `--record <dir>` | Record のディレクトリ |
-| `--policy-set <name>` | 使う Policy の組（宣言に無ければ reject）。**未実装**（§8.1） |
+| `--policy-set <name>` | 使う Policy の組（宣言に無ければ reject）。省けば `policies:` の全部。daemon・`reconcile`・`plan` が取る |
 | `--once` | 1 cycle だけ回して終わる（`reconcile` のフラグで、既定 true） |
 | `--json` | 出力を JSON に |
 
@@ -1108,7 +1110,6 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
 | 原因の 3 分類（宣言・外部入力・ずれ）・Expand の入力と出力のハッシュ・`--expect-revision`・audit の `cause`・`intent_revision` | §2.1 Phase 4・§3.8・§5.1 | 原因を付けない |
-| `policy_sets` と `--policy-set` | §3.6・§5.5 | intent の最上位の field として reject する |
 | Policy の `observe_every` | §3.6 | 毎 cycle 全部を観測する |
 | Procedure の `trigger: {policy: …}`・`trigger: before_delete`・step `exec`・`on_failure` の rollback・`disruption` と Event `Disruption` | §3.7・§5.2 | `trigger` は `on_drift`・`manual`、`on_failure` は `halt` だけ。ほかは reject する |
 | Expand の `Now` | §3.8 | `Input` に時刻を渡さない |

@@ -104,9 +104,11 @@ func LoadDir(dir string) ([]Document, error) {
 
 // Decoded は intent から読んだ Resource・Range・Policy・Procedure。
 type Decoded struct {
-	Resources  []core.Resource
-	Ranges     []core.Range
-	Policies   []core.Policy
+	Resources []core.Resource
+	Ranges    []core.Range
+	Policies  []core.Policy
+	// PolicySets は daemon ごとに使う Policy の組（policy_sets:、§3.6）。
+	PolicySets []core.PolicySet
 	Procedures []core.Procedure
 	Cycle      *core.CycleSettings // 書かなければ nil
 	// Pools は採番のプール、Allocations は採番の結果のファイル（§3.8、N-B13）。
@@ -119,7 +121,7 @@ type Decoded struct {
 }
 
 // TopKeys は intent の最上位に書ける field（Expand のモジュールが読む field を除く）。
-var TopKeys = []string{"resources", "ranges", "policies", "procedures", "cycle", "pools", "allocations", "expand", "inputs"}
+var TopKeys = []string{"resources", "ranges", "policies", "policy_sets", "procedures", "cycle", "pools", "allocations", "expand", "inputs"}
 
 // Decode は 1 つの Document の最上位の field を読む。形の誤り・知らない field は
 // 診断（Reject）にして返す。claimed は Expand のモジュールが読む最上位の field
@@ -153,6 +155,9 @@ func Decode(doc Document, claimed ...string) (Decoded, []core.Diagnostic) {
 				out.Policies = append(out.Policies, p)
 			}
 		}
+	}
+	if n := top["policy_sets"]; n != nil {
+		out.PolicySets = d.policySets(n, "policy_sets")
 	}
 	if n := top["procedures"]; n != nil {
 		for i, item := range d.list(n, "procedures") {
@@ -622,6 +627,63 @@ func (d *decoder) policy(n *yaml.Node, path string) (core.Policy, bool) {
 		d.reject(obj["approval"], path+".approval", "separation: true には applicant（申請者）を書く")
 	}
 	return p, len(d.diags) == before
+}
+
+// policySets は Policy の組を読む（§3.6、E-M5・N-M7・E-S5・E-J11）。組の名前 →
+// その組で使う Policy の並び。並びには policies: の Policy の名前か、その組だけで
+// 使う Policy をその場で書く。
+//
+//	policy_sets:
+//	  observer: [default, {name: all-report, select: {all: true}, mode: report}]
+func (d *decoder) policySets(n *yaml.Node, path string) []core.PolicySet {
+	if n.Kind != yaml.Map {
+		d.reject(n, path, "マップを書く（組の名前 → Policy の並び。%s が書かれている）", n.KindName())
+		return nil
+	}
+	var out []core.PolicySet
+	for _, name := range n.Keys {
+		v := n.Map[name]
+		at := path + "." + name
+		if !validName(name) {
+			d.reject(&yaml.Node{Line: n.LineOf(name)}, at, "組の名前 %q は英数字で始め、英数字と ._@- だけを使う", name)
+			continue
+		}
+		set := core.PolicySet{Name: name, Origin: core.Origin{File: d.file, Line: n.LineOf(name)}}
+		items := d.list(v, at)
+		if v.Kind == yaml.Seq && len(items) == 0 {
+			d.reject(v, at, "組に Policy を 1 つ以上書く")
+		}
+		ok := true
+		for i, item := range items {
+			ipath := fmt.Sprintf("%s[%d]", at, i)
+			m := core.PolicySetMember{Origin: core.Origin{File: d.file, Line: item.Line}}
+			if item.Kind == yaml.Map {
+				p, good := d.policy(item, ipath)
+				if !good {
+					ok = false
+					continue
+				}
+				m.Policy = &p
+			} else {
+				s, good := d.str(item, ipath)
+				if !good {
+					ok = false
+					continue
+				}
+				if s == "" {
+					d.reject(item, ipath, "policies: の Policy の名前か、Policy のマップを書く")
+					ok = false
+					continue
+				}
+				m.Ref = s
+			}
+			set.Members = append(set.Members, m)
+		}
+		if ok && len(set.Members) > 0 {
+			out = append(out, set)
+		}
+	}
+	return out
 }
 
 // allow は Policy の allow を読む（§3.6、E-J2・E-A9・N-J2）。

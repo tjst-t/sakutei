@@ -55,6 +55,9 @@ func daemonMain(ctx context.Context, name string, c common, stdout, stderr io.Wr
 		return code
 	}
 	rec, err := record.Open(*c.recd)
+	if err == nil {
+		err = record.CheckPolicySet(rec.Dir(), *c.policySet)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "sakutei %s: %v\n", name, err)
 		return ExitError
