@@ -243,27 +243,8 @@ func writeFile(path string, data []byte) error {
 // writeFileStamp は writeFile と同じく書き、書いたファイルの大きさと更新時刻を返す
 // （rename の前に一時ファイルで測る。rename のあとに人が書いたものを取り込まない）。
 func writeFileStamp(path string, data []byte) (FileStamp, error) {
-	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
+	name, err := writeTemp(filepath.Dir(path), "."+filepath.Base(path)+".*", data)
 	if err != nil {
-		return FileStamp{}, err
-	}
-	name := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return FileStamp{}, err
-	}
-	if err := tmp.Sync(); err != nil {
-		tmp.Close()
-		os.Remove(name)
-		return FileStamp{}, err
-	}
-	if err := tmp.Close(); err != nil {
-		os.Remove(name)
-		return FileStamp{}, err
-	}
-	if err := os.Chmod(name, 0o644); err != nil {
-		os.Remove(name)
 		return FileStamp{}, err
 	}
 	info, err := os.Stat(name)
@@ -272,4 +253,33 @@ func writeFileStamp(path string, data []byte) (FileStamp, error) {
 		return FileStamp{}, err
 	}
 	return stampOf(info), os.Rename(name, path)
+}
+
+// writeTemp は dir に pattern（os.CreateTemp の形。「.」で始める）の一時ファイルを作って
+// data を書き、sync して閉じ、その名前を返す。失敗したら一時ファイルを消す。
+func writeTemp(dir, pattern string, data []byte) (string, error) {
+	tmp, err := os.CreateTemp(dir, pattern)
+	if err != nil {
+		return "", err
+	}
+	name := tmp.Name()
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		os.Remove(name)
+		return "", err
+	}
+	if err := tmp.Close(); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	if err := os.Chmod(name, 0o644); err != nil {
+		os.Remove(name)
+		return "", err
+	}
+	return name, nil
 }

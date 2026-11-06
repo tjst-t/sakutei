@@ -19,11 +19,13 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math/rand/v2"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -481,23 +483,43 @@ type Command struct {
 	File      string    `json:"-"` // 読んだファイルの名前
 }
 
-// WriteCommand は頼みを書く。名前は時刻と中身から作る。
+// WriteCommand は頼みを書く。名前は時刻と中身から作る。名前が「.」で始まる一時ファイルに
+// 書き終えてから最終の名前へ link で付け、一時ファイルを消す（daemon と cycle は「.」で
+// 始まるファイルを見ないので、書きかけの頼みを読まない）。最終の名前が既にあれば上書き
+// せず、別の名前を選ぶ。
 func WriteCommand(dir string, c Command) (string, error) {
-	if err := os.MkdirAll(filepath.Join(dir, commandDir), 0o755); err != nil {
+	root := filepath.Join(dir, commandDir)
+	if err := os.MkdirAll(root, 0o755); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(filepath.Join(dir, commandDir), c.At.UTC().Format("20060102T150405.000000000")+"-"+c.Kind+"-*.json")
+	data, err := json.MarshalIndent(c, "", "  ")
 	if err != nil {
 		return "", err
 	}
-	name := f.Name()
-	f.Close()
-	if err := writeJSON(name, c); err != nil {
-		os.Remove(name)
+	prefix := c.At.UTC().Format("20060102T150405.000000000") + "-" + c.Kind + "-"
+	tmp, err := writeTemp(root, "."+prefix+"*.json", append(data, '\n'))
+	if err != nil {
 		return "", err
 	}
-	return filepath.Base(name), nil
+	defer os.Remove(tmp)
+	for i := 0; i < 10000; i++ {
+		name := prefix + commandSuffix() + ".json"
+		err := linkFile(tmp, filepath.Join(root, name))
+		if err == nil {
+			return name, nil
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return "", err
+		}
+	}
+	return "", fmt.Errorf("%s: 空いている頼みの名前が見つからない", root)
 }
+
+// linkFile と commandSuffix は WriteCommand が使う（テストで差し替える）。
+var (
+	linkFile      = os.Link
+	commandSuffix = func() string { return strconv.FormatUint(uint64(rand.Uint32()), 10) }
+)
 
 // Commands は頼みを名前順（書いた順）に読む。
 func (r *Record) Commands() ([]Command, error) { return ReadCommands(r.dir) }
