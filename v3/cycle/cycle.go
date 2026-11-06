@@ -237,6 +237,7 @@ func Run(ctx context.Context, in Input) (plan.Result, error) {
 	handover, heldTargets := procedure.Prepare(in.Procedures, in.Resources, st.runs)
 	pin.Policies, pin.Approvals, pin.Handover, pin.Held = st.policies, st.approvals, handover, heldTargets
 	pin.BeforeDelete = procedure.DeleteGuard(in.Procedures, st.runs)
+	pin.Busy = procedure.Busy(st.runs)
 	if st.reportOnly != "" {
 		pin.ReportOnly = st.reportOnly
 	}
@@ -526,7 +527,7 @@ func Plan(ctx context.Context, in Input, dir string, marks record.Marks, reportO
 	marks.Ineffective = forgetIneffective(marks.Ineffective, vers.done)
 	r := plan.Decide(ctx, plan.Input{Resources: in.Resources, Ranges: in.Ranges, Policies: st.policies, Readers: readers,
 		Marks: marks, Now: now, ReportOnly: reportOnly, Checks: in.Checks, Approvals: st.approvals, Handover: handover, Held: held,
-		Incomplete: in.Incomplete, VersionHold: vers.reasons(), Hashes: in.Hashes, BeforeDelete: guard})
+		Busy: procedure.Busy(st.runs), Incomplete: in.Incomplete, VersionHold: vers.reasons(), Hashes: in.Hashes, BeforeDelete: guard})
 	r.Temporary, r.Revision = st.temporary, in.Hashes.Output
 	vers.settle(&r, nil, now, &st.errs)
 	pout := procedure.Run(ctx, procedure.Input{Procedures: in.Procedures, Resources: in.Resources, Readers: readers,

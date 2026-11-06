@@ -347,3 +347,74 @@ func TestObserveEveryPlan(t *testing.T) {
 		t.Fatalf("Record なしの plan: %+v", c)
 	}
 }
+
+// TestObserveEveryBeforeDelete（E-N2・E-C3）：before_delete の Procedure と observe_every を
+// 合わせても、消す前に Procedure を走らせ、消すまで毎 cycle 観測する。消して宣言どおりに
+// なったあとで間引く。
+func TestObserveEveryBeforeDelete(t *testing.T) {
+	h, s := observeHarness(t)
+	db := rid("rec", "db1")
+	gone := absent("db1")
+	gone.Labels = map[string]string{"role": "db", "tier": "slow"}
+	h.in.Resources = []core.Resource{gone}
+	h.in.Procedures = []core.Procedure{backupProc()}
+	h.p.Set(db, present(core.Fields{"value": "x"}))
+	h.p.SetOp("rec", "backup", core.OpSpec{}, nil)
+
+	r := h.run() // cycle 1：backup を送って走り終わる。消さない
+	if c := find(r, db); c.Op != plan.Delete || c.Action != plan.ActWait || runOf(r, "final-backup").State != "cleared" {
+		t.Fatalf("cycle 1: %+v %+v", c, runOf(r, "final-backup"))
+	}
+	r = h.run() // cycle 2：消して、走り終わった印を片づける
+	if c := find(r, db); c.Outcome != plan.OutcomeOK || c.After != plan.None {
+		t.Fatalf("cycle 2: %+v", c)
+	}
+	if runs, _ := record.ReadRuns(h.rec.Dir()); len(runs) != 0 {
+		t.Fatalf("進みが残る: %+v", runs)
+	}
+	s.take()
+	r = h.run() // cycle 3：消して宣言どおりになったので間引く
+	if c := find(r, db); c.Op != plan.Skipped || len(h.p.Invocations()) != 1 || len(h.deletes()) != 1 {
+		t.Fatalf("cycle 3: %+v", c)
+	}
+	if got := s.take(); got[db] != 0 {
+		t.Fatalf("cycle 3 の観測: %v", got)
+	}
+}
+
+// TestObserveEveryBusyProcedure（E-N2）：Procedure の進みが Record にある対象（ここでは
+// before_delete で走り終わって消すのを待つ cleared）は、印があっても間引かずに観測する。
+// 観測して消えたと確かめてから、進みを片づける（間引いた対象を「消した」と読まない）。
+func TestObserveEveryBusyProcedure(t *testing.T) {
+	h, s := observeHarness(t)
+	db := rid("rec", "db1")
+	gone := absent("db1")
+	gone.Labels = map[string]string{"role": "db", "tier": "slow"}
+	h.in.Resources = []core.Resource{gone}
+	h.in.Procedures = []core.Procedure{backupProc()}
+	h.run() // cycle 1：無いので宣言どおり。印を書く
+	if m, _ := h.rec.Marks(); m.Converged[db.String()].Cycle != 1 {
+		t.Fatalf("marks: %+v", m.Converged)
+	}
+	if err := h.rec.WriteRun(record.Run{Procedure: "final-backup", Target: db.String(), RunID: "r-1", Step: 1, State: record.RunCleared}); err != nil {
+		t.Fatal(err)
+	}
+	s.take()
+	r := h.run() // cycle 2：進みがあるので観測する
+	if got := s.take(); got[db] != 1 {
+		t.Fatalf("観測: %v", got)
+	}
+	if c := find(r, db); c.Op != plan.None {
+		t.Fatalf("%+v", c)
+	}
+	if st := runOf(r, "final-backup"); st.State != "done" {
+		t.Fatalf("進み: %+v", st)
+	}
+	if runs, _ := record.ReadRuns(h.rec.Dir()); len(runs) != 0 {
+		t.Fatalf("進みが残る: %+v", runs)
+	}
+	h.run() // cycle 3：進みが無くなったので間引く
+	if got := s.take(); got[db] != 0 {
+		t.Fatalf("cycle 3 の観測: %v", got)
+	}
+}

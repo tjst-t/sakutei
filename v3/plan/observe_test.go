@@ -84,3 +84,21 @@ func find(r plan.Result, name string) plan.Change {
 	}
 	return plan.Change{}
 }
+
+// Procedure の進みが Record にある対象（Busy）は間引かない（E-N2）。
+func TestObserveEveryBusy(t *testing.T) {
+	p := fake.New(schema)
+	x := res("record", "x", core.Fields{"value": "a"})
+	x.Labels = map[string]string{"tier": "slow"}
+	p.Set(x.ID, present(core.Fields{"value": "a"}))
+	pol := core.Policy{Name: "slow", Select: core.Selector{Labels: map[string]string{"tier": "slow"}}, ObserveEvery: 3}
+	in := plan.Input{Resources: []core.Resource{x}, Policies: []core.Policy{pol}, Readers: map[string]core.Reader{"dns": p},
+		Marks: record.Marks{Cycle: 1, Converged: map[string]record.ConvergedMark{x.ID.String(): {Cycle: 1, Desired: plan.DesiredHash(x)}}}, Now: time.Now()}
+	if c := find(plan.Decide(context.Background(), in), x.ID.String()); c.Op != plan.Skipped {
+		t.Fatalf("進みが無い: %+v", c)
+	}
+	in.Busy = map[core.ID]bool{x.ID: true}
+	if c := find(plan.Decide(context.Background(), in), x.ID.String()); c.Op != plan.None {
+		t.Fatalf("進みがある: %+v", c)
+	}
+}

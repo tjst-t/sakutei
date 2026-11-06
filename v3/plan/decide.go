@@ -57,6 +57,8 @@ type Input struct {
 	// Held は halt した Procedure の対象（→ 理由）。収束でも宣言どおりに戻さない
 	// （不変条件 18、E-A9）。
 	Held map[core.ID]string
+	// Busy は Procedure の進みが Record にある対象。observe_every でも観測を間引かない（E-N2）。
+	Busy map[core.ID]bool
 	// Incomplete は宣言が欠けているかもしれない provider（外部入力が届かない）→
 	// 理由。その provider の Range は消さない（E-K3・不変条件 26）。
 	Incomplete map[string]string

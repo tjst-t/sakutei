@@ -187,6 +187,19 @@ func Prepare(procs []core.Procedure, res []core.Resource, runs []record.Run) (ma
 	return handover, held
 }
 
+// Busy は Procedure の進みが Record にある対象（走っている・rollback の step を流している・
+// halt した・before_delete で走り終わって消すのを待つ）。observe_every でも観測を間引かない
+// （Procedure を進める判定が今の cycle の観測に依る、E-N2）。
+func Busy(runs []record.Run) map[core.ID]bool {
+	out := map[core.ID]bool{}
+	for _, r := range runs {
+		if id, err := core.ParseRef(r.Target); err == nil {
+			out[id] = true
+		}
+	}
+	return out
+}
+
 // Policies は Procedure の step policy が足した、Procedure の間だけ効く Policy（E-Q3・N-D4）。
 func Policies(runs []record.Run) []core.Policy {
 	var out []core.Policy
@@ -324,8 +337,8 @@ func (e *engine) deletePending(id core.ID) bool {
 		switch c.Op {
 		case plan.Delete, plan.Prune:
 			return c.Outcome != plan.OutcomeOK
-		case plan.Unknown, plan.Converging:
-			return true
+		case plan.Unknown, plan.Converging, plan.Skipped:
+			return true // 観測できない・観測を間引いた対象は消したと確かめていない
 		}
 	}
 	return false

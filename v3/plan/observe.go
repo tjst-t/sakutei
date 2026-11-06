@@ -47,7 +47,8 @@ func observeEvery(res []core.Resource, policies []core.Policy) map[core.ID]int {
 // 変わった cycle は観測する。次のものも観測する：
 //   - バージョンを受け入れていない provider の宣言（差分が出ないことを全部で確かめる、
 //     不変条件 23）
-//   - halt した Procedure の対象
+//   - Procedure の進みが Record にある対象（走っている・rollback の step を流している・
+//     halt した・before_delete で走り終わって消すのを待つ）
 //   - 観測する宣言の待ちの判定に要る宣言（上流・when の参照・confirm（before）の参照・
 //     消す宣言の下流）と、同じ transaction.group の宣言（その先もたどる）
 func skipping(res []core.Resource, every map[core.ID]int, in Input, g *graph.Graph, cycle uint64) map[core.ID]record.ConvergedMark {
@@ -61,7 +62,7 @@ func skipping(res []core.Resource, every map[core.ID]int, in Input, g *graph.Gra
 		switch {
 		case n < 2 || !ok || m.Desired != DesiredHash(r) || cycle < m.Cycle || cycle-m.Cycle >= uint64(n):
 		case in.VersionHold[r.ID.Provider()] != "":
-		case in.Held[r.ID] != "":
+		case in.Held[r.ID] != "" || in.Busy[r.ID]:
 		default:
 			skip[r.ID] = m
 		}

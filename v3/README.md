@@ -743,7 +743,7 @@ policies:
 - 判定は `plan.Decide` の 1 か所にあり（`plan/observe.go`）、reconcile・plan・status・daemon の `/status`・`/plan` が同じく間引く。同じ cycle の再観測（wave）は間引かない。
 - 間引いた宣言は Observe に渡さず、比べず、Apply も Delete もしない（前の観測を使わない、不変条件 1）。結果の op は `skipped`（文では「観測を間引いた」の数だけ）で、`observe_every`・`observed_cycle`（前に観測して宣言どおりだった cycle）・`next_observe`（次に観測する cycle）を付ける。結果の `cycle` はその判定の cycle の番号（`observe_every` を書いた宣言があるときだけ）。終了コードでは残るずれに数えない。level Event を resolved にしない（不変条件 29）。Event `CycleDone` の `skipped` に数を出す。
 - cycle をまたいで覚えるのは marks の `converged`（宣言ごとの、最後に観測して宣言どおりだった cycle と宣言のハッシュ）だけ。観測して（Apply したなら再観測して）宣言どおりなら書き、そうでなければ消す。間引いた cycle は前の値を保つ。cycle の番号は marks の `cycle` なので、cron の one-shot 実行の列と daemon で同じ cycle に観測する。
-- 次のときは間隔によらず観測する：`converged` に印が無い（初回・前の cycle に未収束・Record を失った）・宣言のハッシュが印と違う（secret の世代を含む）・印から `observe_every` の cycle が経った・provider のバージョンを受け入れていない・halt した Procedure の対象・Procedure が受け持つ field がずれていた次の cycle。
+- 次のときは間隔によらず観測する：`converged` に印が無い（初回・前の cycle に未収束・Record を失った）・宣言のハッシュが印と違う（secret の世代を含む）・印から `observe_every` の cycle が経った・provider のバージョンを受け入れていない・Procedure の進みが Record にある対象（running・rollback 中・halted・before_delete の cleared。`procedure.Busy`）・Procedure が受け持つ field がずれていた次の cycle。before_delete の進みを片づける判定（消す操作が残るか）は、間引いた対象を「残っている」と読む。
 - 観測する宣言の待ちの判定に要る宣言（上流・`when` の参照・confirm（before）の参照・消す宣言の下流）と、同じ `transaction.group` の宣言は、間引かずに観測して比べる（その先もたどる）。
 - Range の List と、宣言に無いもの（unmanaged）の観測は間引かない。
 
