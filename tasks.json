@@ -5762,6 +5762,29 @@
       "updatedAt": "2026-11-06T05:35:35.643Z",
       "closedAt": null,
       "extra": {}
+    },
+    {
+      "id": "v3-redfish-http-boot-uri",
+      "number": 247,
+      "kind": "task",
+      "title": "v3：redfish の起動先の上書きで UEFI HTTP ブートの宛先（HttpBootUri）を宣言できるようにする",
+      "status": "ready",
+      "parent": "v3",
+      "dependsOn": [],
+      "milestone": null,
+      "priority": "normal",
+      "labels": [
+        "provider-redfish"
+      ],
+      "body": "## なぜ\nUEFI の HTTP ブートで起動するホストでは、いまは DHCP の応答（HTTPClient のベンダークラス）でイメージの URL を返す必要がある。Redfish の `Boot.HttpBootUri` を宣言できれば、ホストごとに違うイメージ・カーネルのコマンドラインを指せ、DHCP 側に URL を持たせずに済む（外部の利用者からの頼み）。\n\n## 形\n- type `system` の宣言に `http_boot_uri` を足す。`boot_target: UefiHttp` と組で書く（`UefiHttp` 以外の `boot_target` と組で書いたら読み込みで断る）。書いたときだけ比べる。\n- 観測は `Systems/<id>` の `Boot.HttpBootUri`。`BootSourceOverrideTarget`・`BootSourceOverrideEnabled`・`HttpBootUri` のどれかが宣言と違えば、1回の PATCH でまとめて当てる。\n- 宣言できる `boot_enabled` は今どおり `Continuous` と `Disabled` だけ。`Once` は起動のたびに BMC が `Disabled` に戻すため状態として宣言できないので、invoke の `boot_once` に任意の引数 `http_boot_uri` を足して扱う。\n- BMC が受けない場合：観測で `Boot.HttpBootUri` が無い、または `BootSourceOverrideTarget@Redfish.AllowableValues` に `UefiHttp` が無いときは、Apply をエラーにする（理由の文で「BMC が HttpBootUri／UefiHttp を持たない」と名指し）。飛ばすと意図しないイメージで起動しうるため、警告で飛ばすことはしない。PATCH が 400 などで断られたときも同じくエラー。\n- 電源の操作はこのタスクの範囲の外（宣言しなくても起動先だけ当てられることを確かめる）。\n\n## 確かめ方\n- 単体：偽の Redfish サーバで、一致・不一致（URI だけ違う／target だけ違う）・BMC が持たない・PATCH が断られる、の各場合。\n- 統合：qemu-bmc 0.12（ghcr.io/tjst-t/qemu-bmc、tag と digest で固定）で宣言→Apply→観測し直して収束。qemu-bmc が HttpBootUri を受けなければ、エラーになることを確かめ、その旨を docs に書く。\n- docs（v3/providers/README.md の redfish）に `http_boot_uri` と invoke の引数を足す。",
+      "doneWhen": "type system で boot_target: UefiHttp と http_boot_uri を宣言すると、違うときだけ PATCH され次の観測で一致する／invoke boot_once が http_boot_uri を受ける／BMC が持たないときは理由つきのエラー／単体テストと qemu-bmc 0.12 の統合試験が通り、make check と make test-race が通る",
+      "resolution": null,
+      "refs": [],
+      "threads": [],
+      "createdAt": "2026-12-01T10:39:55.558Z",
+      "updatedAt": "2026-12-01T10:39:55.558Z",
+      "closedAt": null,
+      "extra": {}
     }
   ]
 }
