@@ -284,7 +284,10 @@ func TestVersionProperty(t *testing.T) {
 	}
 	for seed := 1; seed <= seeds; seed++ {
 		seed := int64(seed)
-		t.Run(fmt.Sprint(seed), func(t *testing.T) { versionProperty(t, seed) })
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel() // 試行は互いに独立（Record は試行ごとの一時ディレクトリ）
+			versionProperty(t, seed)
+		})
 	}
 }
 

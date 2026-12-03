@@ -76,7 +76,10 @@ func TestCycleProperties(t *testing.T) {
 	}
 	for seed := 1; seed <= seeds; seed++ {
 		seed := seed
-		t.Run(fmt.Sprint(seed), func(t *testing.T) { property(t, int64(seed)) })
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			t.Parallel() // 試行は互いに独立（Record は試行ごとの一時ディレクトリ）
+			property(t, int64(seed))
+		})
 	}
 }
 

@@ -225,59 +225,73 @@ func TestPropertyTxnNeverCommitsUnconfirmed(t *testing.T) {
 		iters = 40
 	}
 	for it := 0; it < iters; it++ {
-		h := txnHarness(t)
+		// 乱数は試行の順に引き（どの試行も前と同じ並び）、試行そのものは並べて回す。
 		n := 1 + rng.Intn(4)
 		group := ""
 		if rng.Intn(2) == 0 {
 			group = "g"
 		}
-		var ids []core.ID
-		breaks, fails, inert := false, false, false
-		for i := 0; i < n; i++ {
-			name := fmt.Sprintf("r%d", i)
-			id := rid("rec", name)
-			ids = append(ids, id)
-			h.p.Set(id, present(core.Fields{"value": "old"}))
-			h.in.Resources = append(h.in.Resources, txnDecl(name, "new", group, after(probeUp)))
-			switch rng.Intn(6) {
-			case 0:
-				lockout(h, id)
-				breaks = true
-			case 1:
-				h.p.FailPrepare(id, errors.New("injected"))
-				fails = true
-			case 2:
-				h.p.SetIneffective(id, true)
-				inert = true
+		faults := make([]int, n)
+		for i := range faults {
+			faults[i] = rng.Intn(6)
+		}
+		it := it
+		t.Run(fmt.Sprint(it), func(t *testing.T) {
+			t.Parallel()
+			txnNeverCommitsUnconfirmed(t, it, group, faults)
+		})
+	}
+}
+
+func txnNeverCommitsUnconfirmed(t *testing.T, it int, group string, faults []int) {
+	h := txnHarness(t)
+	n := len(faults)
+	var ids []core.ID
+	breaks, fails, inert := false, false, false
+	for i, fault := range faults {
+		name := fmt.Sprintf("r%d", i)
+		id := rid("rec", name)
+		ids = append(ids, id)
+		h.p.Set(id, present(core.Fields{"value": "old"}))
+		h.in.Resources = append(h.in.Resources, txnDecl(name, "new", group, after(probeUp)))
+		switch fault {
+		case 0:
+			lockout(h, id)
+			breaks = true
+		case 1:
+			h.p.FailPrepare(id, errors.New("injected"))
+			fails = true
+		case 2:
+			h.p.SetIneffective(id, true)
+			inert = true
+		}
+	}
+	h.run()
+	for _, txn := range h.p.Txns() {
+		if txn.State != fake.TxnCommitted {
+			continue
+		}
+		for _, ch := range txn.Changes {
+			if v := value(h, ch.ID); v != "new" {
+				t.Fatalf("iter %d: Commit したのに %s が %v", it, ch.ID, v)
 			}
 		}
-		h.run()
-		for _, txn := range h.p.Txns() {
-			if txn.State != fake.TxnCommitted {
-				continue
-			}
-			for _, ch := range txn.Changes {
-				if v := value(h, ch.ID); v != "new" {
-					t.Fatalf("iter %d: Commit したのに %s が %v", it, ch.ID, v)
-				}
-			}
-			if v := value(h, rid("rec", "probe")); v != "up" {
-				t.Fatalf("iter %d: check が通らないのに Commit した", it)
+		if v := value(h, rid("rec", "probe")); v != "up" {
+			t.Fatalf("iter %d: check が通らないのに Commit した", it)
+		}
+	}
+	if group != "" {
+		news := 0
+		for _, id := range ids {
+			if value(h, id) == "new" {
+				news++
 			}
 		}
-		if group != "" {
-			news := 0
-			for _, id := range ids {
-				if value(h, id) == "new" {
-					news++
-				}
-			}
-			if news != 0 && news != n {
-				t.Fatalf("iter %d: group の一部だけが変わった（%d/%d）", it, news, n)
-			}
-			if (breaks || fails || inert) && news != 0 {
-				t.Fatalf("iter %d: 落ちた group が変わった", it)
-			}
+		if news != 0 && news != n {
+			t.Fatalf("iter %d: group の一部だけが変わった（%d/%d）", it, news, n)
+		}
+		if (breaks || fails || inert) && news != 0 {
+			t.Fatalf("iter %d: 落ちた group が変わった", it)
 		}
 	}
 }
