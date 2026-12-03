@@ -5785,6 +5785,29 @@
       "updatedAt": "2026-12-01T11:03:25.432Z",
       "closedAt": null,
       "extra": {}
+    },
+    {
+      "id": "v3-cycle-10",
+      "number": 248,
+      "kind": "task",
+      "title": "v3：cycle パッケージのテストが 10 分の上限に近い",
+      "status": "ready",
+      "parent": "v3",
+      "dependsOn": [],
+      "milestone": null,
+      "priority": "normal",
+      "labels": [
+        "bug"
+      ],
+      "body": "#240・#246 の確かめで見つけた。`make check` の cycle パッケージが単独でも約 555 秒かかり（うち TestCycleProperties が約 230 秒）、go test の既定の時間切れ 10 分に近い。ほかのビルドやテストと同時に流すと時間切れで落ちる。性質テストの試行の数・1 試行の重さを見直すか、短い試行を既定にして長い試行は別のターゲットに分ける。",
+      "doneWhen": "GOFLAGS=-p=8 make check の cycle パッケージが単独で 5 分以内に終わる。性質テストの網羅は（長い試行を別のターゲットにするなら、そのターゲットで）今と同じだけ残る。",
+      "resolution": null,
+      "refs": [],
+      "threads": [],
+      "createdAt": "2026-12-03T05:41:41.657Z",
+      "updatedAt": "2026-12-03T05:41:41.657Z",
+      "closedAt": null,
+      "extra": {}
     }
   ]
 }
