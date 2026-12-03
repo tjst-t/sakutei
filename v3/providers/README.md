@@ -109,6 +109,7 @@ redfish の一回きりの操作（`core.Invoker`）：
 
 - hostconf・nftables の live・guest-os は、コアの SDK `sdk/hostexec` を使う（手元・ssh・sudo。ホスト鍵は known_hosts で確かめる）。
 - netconf の ssh サブシステムと、cli-device の対話（pty）・1 行の exec は `internal/sshstream` を使う。設定は同じ `hosts:` の書き方。
+- redfish・proxmox・s3・metrics-probe・secret backend `vault-kv2` の HTTP は、コアの SDK `sdk/httpclient` を使う（TLS・`api_base_path`・時間切れ・認証ヘッダ・エラーの分類。リトライはしない設定で使う）。probe は TLS の設定だけを使う。sink（alertmanager・otlp）と redfish のイメージの取得は自分で持つ。
   - 接続は使い回さない。
   - sudo は付けない。
   - ssh の終了コード 255 は「到達できない」とみなす。

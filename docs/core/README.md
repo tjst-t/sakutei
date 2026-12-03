@@ -1023,14 +1023,14 @@ SDK とコアが用意するもの：
 - `WriteContext.Secret(ctx, value)`：書き込みの文脈でだけ、secret の参照を値にする（書き込み用の credential を返す）
 - ssh の実行の層（`sdk/hostexec`）：known_hosts の確認・決まったコマンドだけを sudo で。届かないときは `UnreachableError` を返し、provider は Unknown にする
 - `cli.Main(WithModule(...), WithExpander(...), WithSink(...), WithSecretBackend(...), WithCheck(...))`：自前のバイナリに組み込む。ほかに `WithAllocator`・`WithClock` がある
-- HTTP のヘルパー（TLS・API のパスの prefix・リトライ）は設計にあるが**未実装**（§8.1）。いまは各 provider が自分で持つ
+- HTTP のヘルパー（`sdk/httpclient`）：TLS（CA・明示した `insecure_skip_verify`・クライアント証明書）・API のパスの prefix（`api_base_path` を確かめる `CleanBasePath`）・1 回の送信の時間切れ・リトライ（冪等で安全な GET・HEAD・OPTIONS だけ。回数と待ちに上限があり、context の取り消しで止める。既定はしない）・認証ヘッダ・リダイレクトを辿らないこと。届かない・時間切れ・取り消し・5xx を「判断できない」（`Undecidable`）として分け、provider は Unknown にする。署名・トークンの形・セッションのような API ごとのことは provider が持つ
 
 | SDK の要素 | ユースケース |
 |---|---|
 | `cli.Main(With…)` で自前のバイナリに組み込む | E-O4・E-S4 |
 | ssh の実行の層 | E-E1・N-E1 |
 | `SecretRef` と `SecretBackend{Generation, Resolve}` | E-G2・E-G3・N-G2 |
-| HTTP のヘルパーと API のパスの prefix（未実装） | E-C1・E-D1 |
+| HTTP のヘルパーと API のパスの prefix | E-C1・E-D1 |
 | `WithCheck` | E-B9 |
 
 ### 6.2 契約テスト（`sdk/contract`）
@@ -1146,4 +1146,3 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
-| SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |

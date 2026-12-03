@@ -48,6 +48,7 @@ Stage 6 以降のモジュールと道具は、どれも `providers/` にある�
 | `readapi` | daemon の read-only HTTP API（`/status`・`/plan`・`/events`（SSE）・`/graph`・`/health`）。TLS・クライアント証明書・read-only トークン |
 | `record` | Record のディレクトリ（下の「Record のファイル」を参照） |
 | `sdk/hostexec` | provider SDK の、ホストでコマンドを実行する層（ローカル・ssh・sudo）。ホスト鍵は known_hosts で確かめる。到達できなければ `UnreachableError`。接続設定の `hosts:` の読み方 |
+| `sdk/httpclient` | provider SDK の HTTP のヘルパー（§6.1、E-C1・E-D1）。TLS（CA・明示した `insecure_skip_verify`・クライアント証明書）・API のパスの prefix（`CleanBasePath`）・1 回の送信の時間切れ・リトライ（GET・HEAD・OPTIONS だけ。回数と待ちの上限つき、context の取り消しで止める。既定はしない）・認証ヘッダ（`Basic`・`Bearer`・`Header`）・リダイレクトを辿らない。送信のエラーと状態コードを `Kind` で分け、届かない・時間切れ・取り消し・5xx は `Undecidable`（provider は Unknown にする） |
 | `sdk/contract` | provider の契約テスト（`Run`、Transaction の `RunTxn`。§6.2、E-P2） |
 | `sdk/fake` | テスト用の fake provider。Go から観測の結果・List の欠け・Apply の失敗・ineffective Apply・上流の奥の到達できない対象・Delete の refuse・one-shot な操作とその失敗（送信できない・送信できたか分からない・送信の途中で止まる）・two-phase Apply（`Prepare` の失敗・変更が別のものを壊す注入・時間切れの `Expire`）・呼び出しの種類ごとの遅さ（`SetDelay`。待ち方は `SetSleep` で差し替える）を仕込める。CLI からはモジュール `fake` の state のファイルと `ops` で使う |
 | `cli`・`cmd/sakutei` | CLI。`sakutei`（daemon）とサブコマンド `plan`・`reconcile`・`status`・`wake`・`audit verify`・`approve`・`reject`・`approvals`・`freeze`・`unfreeze`・`start`・`cancel`・`accept-version`・`alloc release`。組み込み用の Option は `WithModule`・`WithSink`・`WithCheck`・`WithExpander`・`WithSecretBackend`・`WithAllocator`。`cmd/sakutei` が組み込む provider は `fake` だけ |

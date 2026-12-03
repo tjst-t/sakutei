@@ -28,6 +28,8 @@
 //     キャッシュせず、呼ぶたびに辿り直す。
 //   - 1 つの Client は 1 つの credential だけを持つ。provider は観測用の Client と、
 //     WriteContext の中でだけ作る書き込み用の Client を分ける（E-G5・N-G3）。
+//   - TLS・Basic 認証・タイムアウト・送信のエラーの分類は SDK の HTTP のヘルパー
+//     （sdk/httpclient）を使う。
 //   - エラーは Error の Kind で分ける（errors.go）。届かない・タイムアウト・
 //     5xx・認証以外の想定外は KindUnreachable、401 / 403 は KindAuth、証明書の
 //     検証失敗は KindCertificate、その他の 4xx は KindRequest（BMC の内容つき）。
@@ -36,17 +38,16 @@ package client
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"strings"
 	"time"
+
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // 電源の状態（ComputerSystem.PowerState）。
@@ -237,12 +238,12 @@ type Client interface {
 // HTTPClient は net/http による Client の実装。
 type HTTPClient struct {
 	base    *url.URL
-	cred    Credential
 	sysPath string
 	mgrPath string
-	hc      *http.Client
-	// hcLong はタイムアウトを ctx に任せる http.Client（イメージの送信、update.go）。
-	hcLong *http.Client
+	// hc は SDK の HTTP のヘルパー（TLS・Basic 認証・タイムアウト・エラーの分類）。
+	hc *httpclient.Client
+	// hcLong はタイムアウトを ctx に任せる Client（イメージの送信、update.go）。
+	hcLong *httpclient.Client
 }
 
 var _ Client = (*HTTPClient)(nil)
@@ -269,39 +270,33 @@ func New(cfg Config) (*HTTPClient, error) {
 	}
 	u.Path, u.RawPath, u.RawQuery, u.Fragment = "", "", "", ""
 
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	switch {
-	case cfg.CAFile != "":
-		pem, err := os.ReadFile(cfg.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("redfish: ca file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("redfish: ca file %s: no PEM certificate", cfg.CAFile)
-		}
-		tlsCfg.RootCAs = pool
-	case cfg.InsecureSkipVerify:
-		tlsCfg.InsecureSkipVerify = true
-	}
-
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = tlsCfg
-	tr.Proxy = nil
-
-	// リダイレクトは辿らない（credential を別の場所へ送らない）。3xx は想定外。
-	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	cred := cfg.Credential
+	password := func(ctx context.Context) (string, error) {
+		if cred.PasswordFunc != nil {
+			return cred.PasswordFunc(ctx)
+		}
+		return cred.Password, nil
+	}
+	// リダイレクトは辿らない（credential を別の場所へ送らない。SDK の既定）。3xx は想定外。
+	hc, err := httpclient.New(httpclient.Config{
+		TLS:     httpclient.TLS{CAFile: cfg.CAFile, InsecureSkipVerify: cfg.InsecureSkipVerify},
+		Timeout: timeout,
+		MaxBody: maxBody,
+		Auth:    httpclient.Basic(cred.Username, password),
+	})
+	if err != nil {
+		return nil, fmt.Errorf("redfish: %w", err)
+	}
 	return &HTTPClient{
 		base:    u,
-		cred:    cfg.Credential,
 		sysPath: cfg.SystemPath,
 		mgrPath: cfg.ManagerPath,
-		hc:      &http.Client{Transport: tr, Timeout: timeout, CheckRedirect: noRedirect},
-		hcLong:  &http.Client{Transport: tr, CheckRedirect: noRedirect},
+		hc:      hc,
+		hcLong:  hc.WithoutTimeout(),
 	}, nil
 }
 
@@ -745,9 +740,9 @@ func (c *HTTPClient) do(ctx context.Context, method, path string, body []byte) (
 }
 
 // doRaw は do の下位層。本文を rd（contentType つき、nil なら無し）で送り、応答の
-// header も返す。hc は使う http.Client（大きなイメージの送信ではタイムアウトを
+// header も返す。hc は使う Client（大きなイメージの送信ではタイムアウトを
 // ctx に任せる、update.go）。
-func (c *HTTPClient) doRaw(ctx context.Context, hc *http.Client, method, path string, rd io.Reader, contentType string) (int, http.Header, []byte, error) {
+func (c *HTTPClient) doRaw(ctx context.Context, hc *httpclient.Client, method, path string, rd io.Reader, contentType string) (int, http.Header, []byte, error) {
 	ref, err := url.Parse(path)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("redfish: path %q: %w", path, err)
@@ -758,21 +753,10 @@ func (c *HTTPClient) doRaw(ctx context.Context, hc *http.Client, method, path st
 		return 0, nil, nil, &Error{Kind: KindUnreachable, Method: method, Path: path,
 			Message: "link points outside the BMC endpoint"}
 	}
-	cred := c.cred
 	req, err := http.NewRequestWithContext(ctx, method, u.String(), rd)
 	if err != nil {
 		return 0, nil, nil, fmt.Errorf("redfish: %s %s: %w", method, path, err)
 	}
-	password := cred.Password
-	if cred.PasswordFunc != nil {
-		pw, err := cred.PasswordFunc(ctx)
-		if err != nil {
-			return 0, nil, nil, &Error{Kind: KindUnreachable, Method: method, Path: path,
-				Message: "cannot resolve the password", Err: err}
-		}
-		password = pw
-	}
-	req.SetBasicAuth(cred.Username, password)
 	req.Header.Set("Accept", "application/json")
 	if contentType != "" {
 		req.Header.Set("Content-Type", contentType)
@@ -780,38 +764,33 @@ func (c *HTTPClient) doRaw(ctx context.Context, hc *http.Client, method, path st
 
 	resp, err := hc.Do(req)
 	if err != nil {
-		kind := KindUnreachable
-		if isCertError(err) {
-			kind = KindCertificate
+		var he *httpclient.Error
+		errors.As(err, &he)
+		switch {
+		case he != nil && he.Kind == httpclient.KindCredentials:
+			return 0, nil, nil, &Error{Kind: KindUnreachable, Method: method, Path: path,
+				Message: "cannot resolve the password", Err: he.Err}
+		case he != nil && he.Kind == httpclient.KindCertificate:
+			return 0, nil, nil, &Error{Kind: KindCertificate, Method: method, Path: path, StatusCode: he.StatusCode, Err: he.Err}
+		case he != nil:
+			return 0, nil, nil, &Error{Kind: KindUnreachable, Method: method, Path: path, StatusCode: he.StatusCode, Err: he.Err}
 		}
-		return 0, nil, nil, &Error{Kind: kind, Method: method, Path: path, Err: err}
+		return 0, nil, nil, &Error{Kind: KindUnreachable, Method: method, Path: path, Err: err}
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody))
-	if err != nil {
-		return 0, nil, nil, &Error{Kind: KindUnreachable, Method: method, Path: path, StatusCode: resp.StatusCode, Err: err}
-	}
+	data := resp.Body
 
-	switch {
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+	switch httpclient.StatusKind(resp.StatusCode) {
+	case httpclient.KindAuth:
 		return 0, nil, nil, &Error{Kind: KindAuth, Method: method, Path: path, StatusCode: resp.StatusCode,
 			Message: errorMessage(data)}
-	case resp.StatusCode >= 500:
+	case httpclient.KindServer:
 		return 0, nil, nil, &Error{Kind: KindUnreachable, Method: method, Path: path, StatusCode: resp.StatusCode,
 			Message: errorMessage(data)}
-	case resp.StatusCode >= 400:
+	case httpclient.KindRequest:
 		return 0, nil, nil, &Error{Kind: KindRequest, Method: method, Path: path, StatusCode: resp.StatusCode,
 			Message: errorMessage(data)}
 	}
 	return resp.StatusCode, resp.Header, data, nil
-}
-
-func isCertError(err error) bool {
-	var verr *tls.CertificateVerificationError
-	var uerr x509.UnknownAuthorityError
-	var herr x509.HostnameError
-	var ierr x509.CertificateInvalidError
-	return errors.As(err, &verr) || errors.As(err, &uerr) || errors.As(err, &herr) || errors.As(err, &ierr)
 }
 
 // errorMessage は Redfish のエラー本文から人が読む内容を取り出す。JSON で

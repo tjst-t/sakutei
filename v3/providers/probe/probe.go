@@ -62,7 +62,6 @@ import (
 	"bufio"
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -77,6 +76,7 @@ import (
 	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // Version は Schema のバージョン。読み方・field を変えたら上げる（E-J12）。
@@ -163,18 +163,12 @@ func Module(settings map[string]any) (core.Provider, error) {
 	if insecure && caFile != "" {
 		return nil, errors.New("settings.ca_file と insecure_skip_verify は一緒に書けない")
 	}
-	p.tls = &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec // 明示したときだけ
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("settings.ca_file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("settings.ca_file %s に証明書が無い", caFile)
-		}
-		p.tls.RootCAs = pool
+	// TLS の設定は SDK の HTTP のヘルパーで作る（送信は到達の確かめ方が違うので自前）。
+	cfg, err := httpclient.TLS{CAFile: caFile, InsecureSkipVerify: insecure}.Config()
+	if err != nil {
+		return nil, fmt.Errorf("settings.%w", err)
 	}
+	p.tls = cfg
 	return p, nil
 }
 

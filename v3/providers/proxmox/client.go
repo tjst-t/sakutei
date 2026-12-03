@@ -18,28 +18,31 @@ package proxmox
 // （v2 の proxmox-vm の client を移したもの、E-D1）。認証は API トークン
 // （Authorization: PVEAPIToken=<user>!<id>=<secret>）。secret はリクエストの直前に関数から
 // 受け取る。Client には持たず、エラーメッセージにも出さない（E-G2）。1 つの Client は 1 本の
-// トークンだけを持つ。観測用と書き込み用は別の Client にする（E-G5）。
+// トークンだけを持つ。観測用と書き込み用は別の Client にする（E-G5）。TLS・API のパスの
+// prefix・タイムアウト・送信のエラーの分類は SDK の HTTP のヘルパー（sdk/httpclient）を使う。
 
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // DefaultTimeout は 1 つのリクエストのタイムアウトの既定値。
 const DefaultTimeout = 15 * time.Second
+
+// maxBody は読むレスポンスの本文の上限。
+const maxBody = 64 << 20
 
 // ErrorKind はエラーの分類。
 type ErrorKind int
@@ -124,28 +127,8 @@ type Token struct {
 type Client struct {
 	base  string
 	token Token
-	http  *http.Client
-}
-
-// CleanBasePath は API のパスの prefix を検証して正規化する（"/" で始まる素のパス。
-// 末尾の "/" は落とし、"/" は prefix 無し）。
-func CleanBasePath(p string) (string, error) {
-	if !strings.HasPrefix(p, "/") {
-		return "", fmt.Errorf("api_base_path %q は \"/\" で始まるパスで書く（/api2/json など。prefix 無しは \"/\"）", p)
-	}
-	if strings.ContainsAny(p, "?#% \t\r\n\\") {
-		return "", fmt.Errorf("api_base_path %q に query・fragment・エスケープ・空白は書けない", p)
-	}
-	out := strings.TrimRight(p, "/")
-	if out == "" {
-		return "", nil
-	}
-	for _, seg := range strings.Split(out[1:], "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("api_base_path %q に空・\".\"・\"..\" の segment は書けない", p)
-		}
-	}
-	return out, nil
+	// http は SDK の HTTP のヘルパー（TLS・タイムアウト・送信のエラーの分類）。
+	http *httpclient.Client
 }
 
 // NewClient は cfg の Client を作る。
@@ -164,37 +147,27 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if basePath == "" {
 		basePath = DefaultAPIBasePath
 	}
-	if basePath, err = CleanBasePath(basePath); err != nil {
+	if basePath, err = httpclient.CleanBasePath(basePath); err != nil {
 		return nil, err
-	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	switch {
-	case cfg.InsecureSkipVerify && cfg.CAFile != "":
-		return nil, errors.New("ca_file と insecure_skip_verify は一緒に書けない")
-	case cfg.InsecureSkipVerify:
-		tlsCfg.InsecureSkipVerify = true
-	case cfg.CAFile != "":
-		pem, err := os.ReadFile(cfg.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("ca_file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("ca_file %s に証明書が無い", cfg.CAFile)
-		}
-		tlsCfg.RootCAs = pool
 	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = tlsCfg
-	tr.Proxy = nil
+	hc, err := httpclient.New(httpclient.Config{
+		TLS:     httpclient.TLS{CAFile: cfg.CAFile, InsecureSkipVerify: cfg.InsecureSkipVerify},
+		Timeout: timeout,
+		MaxBody: maxBody,
+		// 以前から辿っている（net/http は別のホストへ Authorization を送らない）。
+		FollowRedirects: true,
+	})
+	if err != nil {
+		return nil, err
+	}
 	return &Client{
 		base:  u.String() + basePath,
 		token: cfg.Token,
-		http:  &http.Client{Transport: tr, Timeout: timeout},
+		http:  hc,
 	}, nil
 }
 
@@ -227,19 +200,20 @@ func (c *Client) call(ctx context.Context, method, path string, params url.Value
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		// 届かない・タイムアウト・証明書の検証の失敗・応答を読めない（観測なら Unknown）。
+		var he *httpclient.Error
+		if errors.As(err, &he) {
+			err = he.Err
+		}
 		return &Error{Kind: KindUnreachable, Op: op, Err: scrub(err, secret)}
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 64<<20))
-	if err != nil {
-		return &Error{Kind: KindUnreachable, Op: op, Err: err}
-	}
+	data := resp.Body
 	if resp.StatusCode/100 != 2 {
-		e := &Error{Op: op, Status: resp.StatusCode, Message: failureMessage(resp, data)}
-		switch {
-		case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+		e := &Error{Op: op, Status: resp.StatusCode, Message: failureMessage(resp.Status, resp.StatusCode, data)}
+		switch httpclient.StatusKind(resp.StatusCode) {
+		case httpclient.KindAuth:
 			e.Kind = KindAuth
-		case resp.StatusCode >= 500:
+		case httpclient.KindServer:
 			e.Kind = KindUnreachable
 		default:
 			e.Kind = KindRejected
@@ -266,8 +240,8 @@ func (c *Client) call(ctx context.Context, method, path string, params url.Value
 }
 
 // failureMessage は失敗したレスポンスのメッセージ（HTTP の reason phrase と、あれば errors の中身）。
-func failureMessage(resp *http.Response, data []byte) string {
-	msg := strings.TrimSpace(strings.TrimPrefix(resp.Status, strconv.Itoa(resp.StatusCode)))
+func failureMessage(status string, code int, data []byte) string {
+	msg := strings.TrimSpace(strings.TrimPrefix(status, strconv.Itoa(code)))
 	var env struct {
 		Errors  map[string]any `json:"errors"`
 		Message string         `json:"message"`

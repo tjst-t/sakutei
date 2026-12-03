@@ -17,8 +17,6 @@ package secretbackend
 import (
 	"bytes"
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -33,6 +31,7 @@ import (
 	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // VaultKV2 はモジュールの名前。
@@ -58,7 +57,7 @@ type Vault struct {
 	roleID    string // ファイル
 	secretID  string // ファイル
 	appMount  string
-	client    *http.Client
+	client    *httpclient.Client // SDK の HTTP のヘルパー
 
 	mu      sync.Mutex
 	token   string
@@ -145,21 +144,16 @@ func NewVault(settings map[string]any) (*Vault, error) {
 	if err != nil {
 		return nil, err
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	if ca := get("ca_file"); ca != "" {
-		pem, err := os.ReadFile(ca)
-		if err != nil {
-			return nil, fmt.Errorf("%s: ca_file: %w", kind, err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("%s: ca_file %s に PEM の証明書が無い", kind, ca)
-		}
-		tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	// リダイレクトはトークンを別の宛先へ運びうる。Vault にリダイレクトは要らない
+	// （辿らないのは SDK の既定）。proxy は環境変数のものを使う。
+	if v.client, err = httpclient.New(httpclient.Config{
+		TLS:                 httpclient.TLS{CAFile: get("ca_file")},
+		Timeout:             timeout,
+		MaxBody:             1 << 20,
+		UseEnvironmentProxy: true,
+	}); err != nil {
+		return nil, fmt.Errorf("%s: %w", kind, err)
 	}
-	v.client = &http.Client{Timeout: timeout, Transport: tr,
-		// リダイレクトはトークンを別の宛先へ運びうる。Vault にリダイレクトは要らない。
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return v, nil
 }
 
@@ -367,13 +361,16 @@ func (v *Vault) do(req *http.Request, out any) error {
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
+		var he *httpclient.Error
+		if errors.As(err, &he) {
+			if he.StatusCode != 0 {
+				return fmt.Errorf("レスポンスを読めない: %w", he.Err)
+			}
+			err = he.Err
+		}
 		return fmt.Errorf("接続できない: %w", err)
 	}
-	defer resp.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	if err != nil {
-		return fmt.Errorf("レスポンスを読めない: %w", err)
-	}
+	body := resp.Body
 	if resp.StatusCode/100 != 2 {
 		var e struct {
 			Errors []string `json:"errors"`

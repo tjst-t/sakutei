@@ -54,11 +54,8 @@ package metricsprobe
 
 import (
 	"context"
-	"crypto/tls"
-	"crypto/x509"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"net/url"
@@ -68,6 +65,7 @@ import (
 	"time"
 
 	"github.com/tjst-t/sakutei/v3/core"
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // Version は Schema のバージョン。読み方・field を変えたら上げる（E-J12）。
@@ -105,7 +103,28 @@ type endpoint struct {
 	url                    string
 	bearerFile             string
 	username, passwordFile string
-	client                 *http.Client
+	// client は SDK の HTTP のヘルパー（TLS・タイムアウト・認証ヘッダ）。
+	client *httpclient.Client
+}
+
+// authorizer は credential を送るたびにファイルから読む Authorizer（保持しない）。
+func (e *endpoint) authorizer() httpclient.Authorizer {
+	read := func(path string) func(context.Context) (string, error) {
+		return func(context.Context) (string, error) {
+			b, err := os.ReadFile(path)
+			if err != nil {
+				return "", fmt.Errorf("credential のファイル %s を読めない", path)
+			}
+			return strings.TrimRight(string(b), "\r\n"), nil
+		}
+	}
+	switch {
+	case e.bearerFile != "":
+		return httpclient.Bearer(read(e.bearerFile))
+	case e.username != "":
+		return httpclient.Basic(e.username, read(e.passwordFile))
+	}
+	return nil
 }
 
 // Module は settings から provider を作る（load.Module）。
@@ -180,32 +199,20 @@ func parseEndpoint(m map[string]any) (*endpoint, error) {
 	case (insecure || caFile != "") && u.Scheme != "https":
 		return nil, errors.New("ca_file・insecure_skip_verify は https の url にだけ書ける")
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12, InsecureSkipVerify: insecure} //nolint:gosec // 明示したときだけ
-	if caFile != "" {
-		pem, err := os.ReadFile(caFile)
-		if err != nil {
-			return nil, fmt.Errorf("ca_file: %w", err)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("ca_file %s に証明書が無い", caFile)
-		}
-		tlsCfg.RootCAs = pool
-	}
 	d := DefaultTimeout
 	if timeout != "" {
 		if d, err = time.ParseDuration(timeout); err != nil || d <= 0 {
 			return nil, fmt.Errorf("timeout %q は正の時間（10s など）", timeout)
 		}
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = tlsCfg
-	tr.Proxy = nil
-	e.client = &http.Client{
-		Transport: tr,
-		Timeout:   d,
-		// credential を別のホストへ送らない：リダイレクトは追わない（3xx は Unknown）。
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	// credential を別のホストへ送らない：リダイレクトは追わない（SDK の既定。3xx は Unknown）。
+	if e.client, err = httpclient.New(httpclient.Config{
+		TLS:     httpclient.TLS{CAFile: caFile, InsecureSkipVerify: insecure},
+		Timeout: d,
+		MaxBody: MaxBodyBytes,
+		Auth:    e.authorizer(),
+	}); err != nil {
+		return nil, err
 	}
 	return e, nil
 }
@@ -336,54 +343,39 @@ func evaluate(sel selector, samples []Parsed) core.Observation {
 	return core.Observation{Availability: core.Present, Fields: f}
 }
 
-// scrape は /metrics を 1 回取って読む。credential はここで読む（保持しない）。
+// scrape は /metrics を 1 回取って読む。credential は送るときに読む（保持しない）。
 func (e *endpoint) scrape(ctx context.Context) ([]Parsed, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, e.url, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Accept", "text/plain;version=0.0.4;q=1,*/*;q=0.1")
-	read := func(path string) (string, error) {
-		b, err := os.ReadFile(path)
-		if err != nil {
-			return "", fmt.Errorf("credential のファイル %s を読めない", path)
-		}
-		return strings.TrimRight(string(b), "\r\n"), nil
-	}
-	switch {
-	case e.bearerFile != "":
-		tok, err := read(e.bearerFile)
-		if err != nil {
-			return nil, err
-		}
-		req.Header.Set("Authorization", "Bearer "+tok)
-	case e.username != "":
-		pw, err := read(e.passwordFile)
-		if err != nil {
-			return nil, err
-		}
-		req.SetBasicAuth(e.username, pw)
-	}
 	resp, err := e.client.Do(req)
 	if err != nil {
+		var he *httpclient.Error
+		if !errors.As(err, &he) {
+			return nil, fmt.Errorf("GET %s: %v", e.url, err)
+		}
+		err = he.Err
+		switch {
+		case he.Kind == httpclient.KindCredentials:
+			return nil, err
+		case he.StatusCode != 0:
+			return nil, fmt.Errorf("GET %s: 本文を読めない: %v", e.url, err)
+		}
 		var uerr *url.Error
 		if errors.As(err, &uerr) {
 			err = uerr.Err
 		}
 		return nil, fmt.Errorf("GET %s: %v", e.url, err)
 	}
-	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 		return nil, fmt.Errorf("GET %s: %s", e.url, resp.Status)
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxBodyBytes+1))
-	if err != nil {
-		return nil, fmt.Errorf("GET %s: 本文を読めない: %v", e.url, err)
-	}
-	if len(body) > MaxBodyBytes {
+	if resp.Truncated {
 		return nil, fmt.Errorf("GET %s: 本文が %d バイトより大きい", e.url, MaxBodyBytes)
 	}
+	body := resp.Body
 	samples, err := ParseScrape(strings.NewReader(string(body)))
 	if err != nil {
 		return nil, fmt.Errorf("%s は text 形式でない: %v", e.url, err)

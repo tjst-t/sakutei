@@ -22,6 +22,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // recorder は来たリクエストの Host とパスを覚える。
@@ -52,9 +54,12 @@ func newRecordingClient(t *testing.T, virtual bool, basePath string) (*recorder,
 		t.Fatal(err)
 	}
 	// s3.test とその下の名前を偽サーバへ向ける。
-	tr := c.hc.Transport.(*http.Transport)
-	tr.DialContext = func(ctx context.Context, network, _ string) (net.Conn, error) {
-		return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(srv.URL, "http://"))
+	if c.hc, err = httpclient.New(httpclient.Config{
+		DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, network, strings.TrimPrefix(srv.URL, "http://"))
+		},
+	}); err != nil {
+		t.Fatal(err)
 	}
 	s, err := c.Open(context.Background())
 	if err != nil {

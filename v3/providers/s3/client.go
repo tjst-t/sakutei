@@ -33,13 +33,13 @@ package s3
 //     3xx・4xx は KindRequest（S3 の Code と Message つき）。
 //   - リダイレクトは辿らない（署名したリクエストを別の場所へ送らない。region・
 //     addressing の設定のエラーとして KindRequest にする）。
+//   - TLS・API のパスの前置き・タイムアウト・送信のエラーの分類は SDK の HTTP の
+//     ヘルパー（sdk/httpclient）を使う。署名（SigV4）はここで持つ。
 
 import (
 	"bytes"
 	"context"
 	"crypto/md5"
-	"crypto/tls"
-	"crypto/x509"
 	"encoding/base64"
 	"encoding/xml"
 	"errors"
@@ -47,11 +47,12 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // DefaultRegion は region を書かないときの値。
@@ -196,28 +197,8 @@ type Client struct {
 	virtualHost bool
 	creds       func(ctx context.Context) (Credentials, error)
 	now         func() time.Time
-	hc          *http.Client
-}
-
-// CleanBasePath は API のパスの前置きを確かめてそろえる（"/" で始まる素のパス。
-// 末尾の "/" は落とし、"/" は前置き無し）。
-func CleanBasePath(p string) (string, error) {
-	if !strings.HasPrefix(p, "/") {
-		return "", fmt.Errorf("api_base_path %q は \"/\" で始まるパス（/s3 など。前置き無しは \"/\"）", p)
-	}
-	if strings.ContainsAny(p, "?#% \t\r\n\\") {
-		return "", fmt.Errorf("api_base_path %q に query・fragment・エスケープ・空白は書けない", p)
-	}
-	out := strings.TrimRight(p, "/")
-	if out == "" {
-		return "", nil
-	}
-	for _, seg := range strings.Split(out[1:], "/") {
-		if seg == "" || seg == "." || seg == ".." {
-			return "", fmt.Errorf("api_base_path %q に空・\".\"・\"..\" のセグメントは書けない", p)
-		}
-	}
-	return out, nil
+	// hc は SDK の HTTP のヘルパー（TLS・タイムアウト・送信のエラーの分類）。
+	hc *httpclient.Client
 }
 
 // NewClient は cfg の Client を作る（credential は読まない）。
@@ -233,7 +214,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	u.Path = ""
 	var basePath string
 	if cfg.APIBasePath != "" {
-		if basePath, err = CleanBasePath(cfg.APIBasePath); err != nil {
+		if basePath, err = httpclient.CleanBasePath(cfg.APIBasePath); err != nil {
 			return nil, err
 		}
 	}
@@ -244,39 +225,26 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 	if region == "" {
 		region = DefaultRegion
 	}
-	tlsCfg := &tls.Config{MinVersion: tls.VersionTLS12}
-	switch {
-	case cfg.CAFile != "":
-		pem, err := os.ReadFile(cfg.CAFile)
-		if err != nil {
-			return nil, fmt.Errorf("ca_file %s を読めない", cfg.CAFile)
-		}
-		pool := x509.NewCertPool()
-		if !pool.AppendCertsFromPEM(pem) {
-			return nil, fmt.Errorf("ca_file %s に PEM の証明書が無い", cfg.CAFile)
-		}
-		tlsCfg.RootCAs = pool
-	case cfg.InsecureSkipVerify:
-		tlsCfg.InsecureSkipVerify = true
-	}
 	timeout := cfg.Timeout
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	tr := http.DefaultTransport.(*http.Transport).Clone()
-	tr.TLSClientConfig = tlsCfg
-	tr.Proxy = nil
+	// リダイレクトは辿らない（SDK の既定）。
+	hc, err := httpclient.New(httpclient.Config{
+		TLS:     httpclient.TLS{CAFile: cfg.CAFile, InsecureSkipVerify: cfg.InsecureSkipVerify},
+		Timeout: timeout,
+		MaxBody: maxBody,
+	})
+	if err != nil {
+		return nil, err
+	}
 	now := cfg.Now
 	if now == nil {
 		now = time.Now
 	}
 	return &Client{
 		base: u, basePath: basePath, region: region, virtualHost: cfg.VirtualHost, creds: cfg.Credentials, now: now,
-		hc: &http.Client{
-			Transport:     tr,
-			Timeout:       timeout,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		hc: hc,
 	}, nil
 }
 
@@ -343,17 +311,18 @@ func (s *Session) do(ctx context.Context, op, method, bucket, query string, body
 
 	resp, err := s.c.hc.Do(req)
 	if err != nil {
-		if isCertError(err) {
-			return response{}, &Error{Kind: KindCertificate, Op: op, Bucket: bucket, Err: err}
+		kind, status := KindUnreachable, 0
+		var he *httpclient.Error
+		if errors.As(err, &he) {
+			err, status = he.Err, he.StatusCode
+			if he.Kind == httpclient.KindCertificate {
+				kind = KindCertificate
+			}
 		}
-		return response{}, &Error{Kind: KindUnreachable, Op: op, Bucket: bucket, Err: err}
+		return response{}, &Error{Kind: kind, Op: op, Bucket: bucket, StatusCode: status, Err: err}
 	}
-	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
-	if err != nil {
-		return response{}, &Error{Kind: KindUnreachable, Op: op, Bucket: bucket, StatusCode: resp.StatusCode, Err: err}
-	}
-	if len(data) > maxBody {
+	data := resp.Body
+	if resp.Truncated {
 		return response{}, &Error{Kind: KindUnreachable, Op: op, Bucket: bucket, StatusCode: resp.StatusCode, Message: "応答の本文が大きすぎる"}
 	}
 	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
@@ -364,9 +333,9 @@ func (s *Session) do(ctx context.Context, op, method, bucket, query string, body
 	switch {
 	case resp.StatusCode == http.StatusNotImplemented || e.Code == "NotImplemented":
 		e.Kind = KindNotImplemented
-	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
+	case httpclient.StatusKind(resp.StatusCode) == httpclient.KindAuth:
 		e.Kind = KindAuth
-	case resp.StatusCode >= 500:
+	case httpclient.StatusKind(resp.StatusCode) == httpclient.KindServer:
 		e.Kind = KindUnreachable
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		e.Kind = KindRequest
@@ -379,14 +348,6 @@ func (s *Session) do(ctx context.Context, op, method, bucket, query string, body
 		e.Kind = KindRequest
 	}
 	return response{}, e
-}
-
-func isCertError(err error) bool {
-	var verr *tls.CertificateVerificationError
-	var uerr x509.UnknownAuthorityError
-	var herr x509.HostnameError
-	var ierr x509.CertificateInvalidError
-	return errors.As(err, &verr) || errors.As(err, &uerr) || errors.As(err, &herr) || errors.As(err, &ierr)
 }
 
 // errorBody は S3 のエラーの本文の Code と Message を読む。読めなければ本文の

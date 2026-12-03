@@ -40,6 +40,8 @@ import (
 	"net/textproto"
 	"sort"
 	"strings"
+
+	"github.com/tjst-t/sakutei/v3/sdk/httpclient"
 )
 
 // Task の状態（TaskState）。
@@ -417,7 +419,7 @@ func writeMultipart(mw *multipart.Writer, params []byte, filename string, image 
 
 // accepted は path に本文を POST し、200 / 202 / 204 を成功として 202 の
 // Location（Task の URI）を返す。
-func (c *HTTPClient) accepted(ctx context.Context, hc *http.Client, path string, rd io.Reader, contentType string) (string, error) {
+func (c *HTTPClient) accepted(ctx context.Context, hc *httpclient.Client, path string, rd io.Reader, contentType string) (string, error) {
 	status, hdr, _, err := c.doRaw(ctx, hc, http.MethodPost, path, rd, contentType)
 	if err != nil {
 		return "", err
