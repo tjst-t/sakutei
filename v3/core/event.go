@@ -51,8 +51,9 @@ type Event struct {
 	Count    int               `json:"count,omitempty"` // 確認して続いた cycle の数（E-H1）
 	Stuck    bool              `json:"stuck,omitempty"` // cycle.stuck_after の cycle 数続いた（E-H1）
 	Message  string            `json:"message,omitempty"`
-	// Values は CycleDone の件数と cycle の時間（E-H3・N-H4）。数えたものだけを
-	// 載せる（観測しなかった値を 0 として出さない、不変条件 29）。
+	// Values は CycleDone の件数と cycle の時間（E-H3・N-H4）、DisruptionOverrun の
+	// 見積もりと経過（秒）。数えたものだけを載せる（観測しなかった値を 0 として出さない、
+	// 不変条件 29）。level Event では cycle ごとに今の値にし、キーには入れない。
 	Values map[string]int `json:"values,omitempty"`
 }
 

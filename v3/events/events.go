@@ -15,7 +15,7 @@
 // Package events は cycle の結果から Event を作り（設計 §3.9・§5.2）、sink へ送る。
 //
 // level Event（Drift・Unknown・Converging・Unmanaged・Waiting・Halt・
-// DeleteRefused）は、キー（Kind＋対象）ごとに firing になった cycle と resolved に
+// DeleteRefused・DisruptionOverrun など）は、キー（Kind＋対象）ごとに firing になった cycle と resolved に
 // なった cycle にだけ outbox へ積む（E-H1・N-H2）。続いた cycle は count を数え、
 // cycle.stuck_after の cycle 数で 1 回だけ stuck を積む。確かめられなかった cycle
 // （対象が Unknown・Converging、Range の List が不完全）では resolved にせず、count も
@@ -48,6 +48,9 @@ const (
 	KindApprovalPending      = "ApprovalPending"      // 承認待ち（Policy・gate・続ける承認、E-L2）
 	KindFrozen               = "Frozen"               // 一時的な Policy が効いている（E-J4・N-Q1）
 	KindProcedureNeedsDaemon = "ProcedureNeedsDaemon" // one-shot 実行が critical な step の手前にいる（§2.2）
+	// KindDisruptionOverrun は disruption の見積もりを過ぎても Procedure が走っている（§3.7）。
+	// 経過は message と values に載せ、キーには入れない（続く cycle に積み直さない）。
+	KindDisruptionOverrun = "DisruptionOverrun"
 )
 
 // edge Event の Kind（§5.2）。
@@ -154,6 +157,14 @@ func Derive(in Input) Output {
 		}
 		add(e)
 	}
+	for _, s := range r.Runs {
+		if !s.Active() || s.Overrun == nil {
+			continue
+		}
+		add(core.Event{Kind: KindDisruptionOverrun, Scope: "procedure " + s.Procedure + " " + s.Target, Labels: s.Labels,
+			Message: fmt.Sprintf("%s: %s", s.RunID, s.Overrun),
+			Values:  map[string]int{"estimate_s": int(s.Overrun.Estimate), "elapsed_s": int(s.Overrun.Elapsed)}})
+	}
 	// halt した Procedure を続ける承認（E-A5・E-K5）。
 	for _, s := range r.Runs {
 		if s.State == "halted" && s.Request != "" {
@@ -178,7 +189,9 @@ func Derive(in Input) Output {
 		p := prev[key]
 		if cur, ok := now[key]; ok {
 			p.Count++
-			p.Message, p.Labels, p.Scope = cur.Message, cur.Labels, cur.Scope
+			// 文と values（経過など cycle ごとに変わる値）は今のものにする。キーは変わらない
+			// ので積み直さない。
+			p.Message, p.Labels, p.Scope, p.Values = cur.Message, cur.Labels, cur.Scope, cur.Values
 			if in.StuckAfter > 0 && p.Count >= in.StuckAfter && !p.Stuck {
 				p.Stuck = true
 				emit(p) // 積む写しは新しい番号。一覧は firing になった番号のまま

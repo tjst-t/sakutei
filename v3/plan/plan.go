@@ -313,8 +313,26 @@ type RunStatus struct {
 	Disruption string `json:"disruption,omitempty"`
 	// Notice はこの cycle に出した Event Disruption の文（reconcile だけ、E-H6）。
 	Notice string `json:"notice,omitempty"`
+	// DisruptionStarted は最初の書く step を送り始めた時刻（disruption の見積もりの起点）。
+	DisruptionStarted *time.Time `json:"disruption_started,omitempty"`
+	// Overrun は disruption の見積もりを過ぎても走っている（cycle の終わりに済んでいない）
+	// ときの経過。過ぎていなければ nil。level Event DisruptionOverrun の元。
+	Overrun *Overrun `json:"overrun,omitempty"`
 	// Cleared は before_delete の Procedure がこの cycle に走り終わった（Event を 1 回出す）。
 	Cleared bool `json:"-"`
+}
+
+// Overrun は disruption の見積もりを過ぎた経過（§3.7）。
+// 時間は秒（CycleDone の duration_ms と同じく数で）。
+type Overrun struct {
+	Estimate int64 `json:"estimate_s"` // disruption の estimate
+	Elapsed  int64 `json:"elapsed_s"`  // 送り始めてからこの cycle の時刻まで
+}
+
+// String は status と Event に見せる形。
+func (o Overrun) String() string {
+	return fmt.Sprintf("止まる見積もり %s を過ぎても終わらない（送り始めてから %s）",
+		time.Duration(o.Estimate)*time.Second, time.Duration(o.Elapsed)*time.Second)
 }
 
 // Active は cycle の終わりに Procedure が残っている（済んでいない）か。
@@ -689,6 +707,9 @@ func writeRun(b *strings.Builder, s RunStatus) {
 	}
 	if s.Notice != "" {
 		fmt.Fprintf(b, "    Event Disruption を出した: %s\n", s.Notice)
+	}
+	if s.Overrun != nil {
+		fmt.Fprintf(b, "    overrun: %s\n", s.Overrun)
 	}
 	if len(s.Passed) > 0 {
 		fmt.Fprintf(b, "    この cycle に済ませた step: %s\n", strings.Join(s.Passed, ", "))

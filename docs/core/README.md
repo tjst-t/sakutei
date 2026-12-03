@@ -592,7 +592,7 @@ type Step struct {
 | `invariant` | step を進める前に毎回確認する、集合の条件 | N-B16・N-F4・N-B18・N-J3 |
 | `concurrency` | 同時に進める対象の数（ローリング） | N-J3・N-E2・N-A4 |
 | `on_failure` | halt する（既定）か、`{rollback: [step…]}` の step を流してから halt する。決まりは次のとおり：<br>・失敗は、書く step の失敗（送れたか分からない）・step の timeout・gate の拒否と期限切れ・Procedure の timeout・step の宣言の誤り。<br>・失敗した cycle から rollback の step を流す（進みは Record の runs/ の `rollback`）。rollback の最中は Procedure の timeout・`done_when`・`invariant` を見ない。critical・one-shot 実行・budget・送信中の記録は同じ。<br>・流し終えたら、元の失敗の理由で halt する（続ける承認は頼まない。`sakutei cancel` で片づける）。rollback の step が失敗したら、そこで halt する。<br>・送る途中で止まった（送れたか分からない）ときは rollback せず、続ける承認を頼む（人が決める）。<br>・step の名前は rollback の step と合わせて 1 つ（名前を書かなければ `rollback-1`…） | E-F2 |
-| `disruption` | 全体を止める作業の見積もり（`estimate`）と影響（`affects`）を gate の承認の依頼と status に見せ、止める前に Event `Disruption` を出す。決まりは次のとおり：<br>・最初の書く step（apply・invoke・exec）の手前で Event を出し、出した時刻を Record の runs/ に置く（audit は `procedure.disruption`）。その cycle には書かない（Event は cycle の終わりに積むので、書く前に届く）。<br>・書く step は、出した時刻から `notify_before`（既定 0）を過ぎた cycle から進める。<br>・rollback の step には効かない。<br>・見積もりを過ぎたときに重く知らせる（overrun）のは、まだ持たない（§8.1） | E-J8・E-H6・N-J8 |
+| `disruption` | 全体を止める作業の見積もり（`estimate`）と影響（`affects`）を gate の承認の依頼と status に見せ、止める前に Event `Disruption` を出す。決まりは次のとおり：<br>・最初の書く step（apply・invoke・exec）の手前で Event を出し、出した時刻を Record の runs/ に置く（audit は `procedure.disruption`）。その cycle には書かない（Event は cycle の終わりに積むので、書く前に届く）。<br>・書く step は、出した時刻から `notify_before`（既定 0）を過ぎた cycle から進める。<br>・rollback の step には効かない。<br>・見積もりの起点は、`notify_before` の待ちのあとに最初の書く step を実際に送り始めた時刻（budget・window で待った時間は入れない）。送る前に Record の runs/ に置く（`disrupted`）。rollback の step は起点にならない。<br>・見積もりを過ぎても走っている（cycle の終わりに済んでいない。rollback の最中を含む）間は、level Event `DisruptionOverrun` を firing にする（overrun）。判定は cycle ごとに、Record の起点と cycle の時刻だけで決める（one-shot 実行と daemon で同じ）。済んだ・halt した・取り消したら resolved。<br>・overrun は知らせるだけで、Procedure を止めも取り消しもしない（止めるなら Procedure の `timeout`）。<br>・status の Procedure の進捗に起点（`disruption_started`）と、過ぎていれば `overrun`（見積もりと経過の秒）を出す | E-J8・E-H6・N-J8 |
 | `timeout` | Procedure 全体の時間の上限。過ぎたら stuck | E-A6・E-R2 |
 | halt した対象に触らない | halt した Procedure の対象は、収束ループでも宣言どおりに戻さない | E-A9 |
 
@@ -679,7 +679,7 @@ type Allocator interface {
 
 | 要素 | 内容 | ユースケース |
 |---|---|---|
-| Procedure の進捗 | step・送信中の記録・始まりの時刻・rollback の最中か・Event `Disruption` を出した時刻・枠を使った allow・before_delete の走り終わった印 | E-K5・N-K5・E-A2・E-F2・E-J8・E-A9・E-C3 |
+| Procedure の進捗 | step・送信中の記録・始まりの時刻・rollback の最中か・Event `Disruption` を出した時刻・disruption の見積もりの起点（最初の書く step を送り始めた時刻）・枠を使った allow・before_delete の走り終わった印 | E-K5・N-K5・E-A2・E-F2・E-J8・E-A9・E-C3 |
 | 承認 | 誰が・いつ・何を。承認・拒否・期限切れ・取り消しも残す | E-L2・E-L6・N-L3・E-M4 |
 | 一時的な Policy | freeze・その場の report。理由と期限 | E-J4・N-Q1・N-Q2 |
 | 前の cycle の marks | Range ごとの List の件数・外部入力の件数・Resource ごとの ineffective Apply の回数・budget の window の使用量・allow の使用量と cooling-off の始まり・provider のバージョン・Expand の入力と出力のハッシュ・残った変更の原因 | E-J12・E-K2・E-K3・E-J13・E-J6・E-J1・E-J2 |
@@ -828,7 +828,7 @@ record/
 }
 ```
 
-`state` は `running` か `halted`。ほかに、`sakutei start` の申請者 `started_by`・止めた理由 `reason`・再開の承認 `resume`・step `policy` の一時的な Policy `policies` が入る。gate の承認は `approvals/` に置く。
+`state` は `running` か `halted`。ほかに、`sakutei start` の申請者 `started_by`・止めた理由 `reason`・再開の承認 `resume`・step `policy` の一時的な Policy `policies`・Event `Disruption` を出した時刻 `notified`・disruption の見積もりの起点 `disrupted` が入る。gate の承認は `approvals/` に置く。
 
 `marks.json` の例：
 
@@ -874,12 +874,13 @@ audit の 1 行：
 | `Frozen` | level | 一時的な Policy が効いている |
 | `DeleteRefused` | level | provider が削除を拒否した |
 | `ProcedureNeedsDaemon` | level | one-shot 実行が critical の step の手前で止まった |
+| `DisruptionOverrun` | level | disruption を宣言した Procedure が、最初の書く step を送り始めてから見積もり（`estimate`）を過ぎても走っている（§3.7） |
 | `Applied`・`Deleted`・`ProcedureStep`・`CycleDone` | edge | 起きたとき 1 回 |
 | `Disruption` | edge | 全体を止める作業の前（disruption を宣言した Procedure の最初の書く step の手前） |
 
 ロックが取れない cycle は Event でなく、結果の `advanced_elsewhere` で示す（§2.1 の Phase 0）。
 
-level Event（`type: state`）は、キー（種類＋対象）ごとに、firing になった cycle と resolved になった cycle にだけ outbox へ積む。確認できなかった cycle はそのまま firing。stuck は種類でなく、Event の `stuck` で示す。edge Event は `type: incident`。`CycleDone` には cycle の時間と件数（drift・unknown・budget の残り）を `values` に載せる。metrics と OTLP の sink は、これから値を作る。
+level Event（`type: state`）は、キー（種類＋対象）ごとに、firing になった cycle と resolved になった cycle にだけ outbox へ積む。確認できなかった cycle はそのまま firing。続いている cycle は、`message` と `values` だけを今のものにする（キーに入れないので積み直さない。`DisruptionOverrun` の経過など）。stuck は種類でなく、Event の `stuck` で示す。edge Event は `type: incident`。`CycleDone` には cycle の時間と件数（drift・unknown・budget の残り）を `values` に載せる。`DisruptionOverrun` には見積もりと経過の秒（`estimate_s`・`elapsed_s`）を `values` に載せる。metrics と OTLP の sink は、これから値を作る。
 
 ```json
 {"seq": 5521, "kind": "Drift", "type": "state", "state": "firing", "resource": "dns/record/www.example.com./A",
@@ -1144,6 +1145,5 @@ Stage 1〜9 はすべて main に入っている。設計のうち、どの Stag
 
 | 設計 | 本文 | いまの実装 |
 |---|---|---|
-| Procedure の `disruption` の overrun（見積もりを過ぎたら重く知らせる） | §3.7 | 見積もりは gate・status・Event `Disruption` に見せるだけ |
 | 接続設定の `max_concurrent` | §5.6 | 未知の field として reject する |
 | SDK の HTTP のヘルパー | §6.1 | 各 provider が自分で持つ |

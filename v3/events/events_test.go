@@ -219,3 +219,41 @@ func TestPropertyNoResolveUnconfirmed(t *testing.T) {
 		}
 	}
 }
+
+// §3.7：disruption の見積もりを過ぎても走っている Procedure は level Event
+// DisruptionOverrun。経過は cycle ごとに変わるが、キーに入れないので積み直さず、
+// firing の一覧の文と values だけを今のものにする。走り終われば resolved。
+func TestDisruptionOverrun(t *testing.T) {
+	over := func(state string, elapsed int64) plan.Result {
+		s := plan.RunStatus{Procedure: "up", Target: "p/rec/sw1", RunID: "up-1", State: state}
+		if elapsed > 0 {
+			s.Overrun = &plan.Overrun{Estimate: 900, Elapsed: elapsed}
+		}
+		return plan.Result{Runs: []plan.RunStatus{s}}
+	}
+	var prev []core.Event
+	var seq uint64
+	step := func(i int, r plan.Result) events.Output {
+		o := events.Derive(events.Input{Result: r, Prev: prev, Seq: seq, Now: t0.Add(time.Duration(i) * time.Minute)})
+		prev, seq = o.Firing, o.Seq
+		return o
+	}
+	o := step(0, over("running", 0))
+	eq(t, 1, states(o.Emitted))
+	o = step(1, over("running", 960))
+	eq(t, 2, states(o.Emitted), "DisruptionOverrun procedure up p/rec/sw1 firing")
+	if e := o.Emitted[0]; e.Values["estimate_s"] != 900 || e.Values["elapsed_s"] != 960 || !strings.Contains(e.Message, "16m0s") || !strings.Contains(e.Message, "up-1") {
+		t.Fatalf("%+v", e)
+	}
+	o = step(2, over("running", 1500))
+	eq(t, 3, states(o.Emitted))
+	if len(o.Firing) != 1 || o.Firing[0].Values["elapsed_s"] != 1500 || !strings.Contains(o.Firing[0].Message, "25m0s") || o.Firing[0].Count != 2 {
+		t.Fatalf("firing の一覧は今の経過にする: %+v", o.Firing)
+	}
+	// halt した（走っていない）なら、Overrun が残っていても resolved。
+	o = step(3, over("halted", 1600))
+	eq(t, 4, states(o.Emitted), "DisruptionOverrun procedure up p/rec/sw1 resolved")
+	if len(o.Firing) != 0 {
+		t.Fatalf("%+v", o.Firing)
+	}
+}

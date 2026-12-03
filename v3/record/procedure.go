@@ -82,6 +82,10 @@ type Run struct {
 	// Notified は Event Disruption を出した時刻（E-J8・E-H6）。書く step はこれから
 	// notify_before だけ待つ。
 	Notified *time.Time `json:"notified,omitempty"`
+	// Disrupted は notify_before の待ちのあと、最初の書く step を実際に送り始めた時刻
+	// （disruption の見積もりの起点）。cycle ごとにこれと今の時刻を比べ、見積もりを
+	// 過ぎても走っていれば level Event DisruptionOverrun を出す。
+	Disrupted *time.Time `json:"disrupted,omitempty"`
 }
 
 // Sending は送信中の記録。

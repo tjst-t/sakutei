@@ -434,7 +434,27 @@ func (e *engine) one(ctx context.Context, p core.Procedure, id core.ID, r *recor
 	if !x.decide(ctx) {
 		return
 	}
+	x.overrun()
 	e.out.Runs = append(e.out.Runs, x.st)
+}
+
+// overrun は disruption の見積もりの起点（最初の書く step を送り始めた時刻）を status に
+// 載せ、cycle の終わりに走っていて見積もりを過ぎていれば Overrun を付ける（§3.7）。
+// 知らせるだけで、Procedure を止めも取り消しもしない。判定は Record の時刻と cycle の
+// 時刻だけから決まる（one-shot 実行の列と daemon が同じ、不変条件 30）。
+func (x *run) overrun() {
+	d := x.p.Disruption
+	if d == nil || x.r == nil || x.r.Disrupted == nil {
+		return
+	}
+	at := *x.r.Disrupted
+	x.st.DisruptionStarted = &at
+	if !x.st.Active() {
+		return // 済んだ・halt した・取り消した
+	}
+	if el := x.e.in.Now.Sub(at); el > d.Estimate {
+		x.st.Overrun = &plan.Overrun{Estimate: int64(d.Estimate / time.Second), Elapsed: int64(el / time.Second)}
+	}
 }
 
 // steps は今流している step の並び（rollback の最中なら rollback の step）。
@@ -1047,13 +1067,22 @@ func (x *run) send(ctx context.Context, s core.Step, op string, destructive bool
 			return false
 		}
 	}
+	// disruption の見積もりの起点：最初に送る書く step の時刻を、送る前に書く（rollback は除く）。
+	started := x.p.Disruption != nil && !x.r.Rollback && x.r.Disrupted == nil
+	if started {
+		now := e.in.Now
+		x.r.Disrupted = &now
+	}
 	mark := s.Kind == core.StepInvoke || s.Kind == core.StepExec || s.Critical
 	if mark {
 		x.r.Sending = &record.Sending{Step: x.r.Step, Op: op, At: e.in.Now}
-		if !x.save() {
-			x.r.Sending = nil
-			return false
+	}
+	if (mark || started) && !x.save() {
+		x.r.Sending = nil
+		if started {
+			x.r.Disrupted = nil
 		}
+		return false
 	}
 	err := f(e.in.Exec.Write)
 	kind := "procedure." + s.Kind.String()
